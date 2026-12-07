@@ -59,7 +59,8 @@ func seedGrowthExit(t *testing.T, ctx context.Context, s Store, symbol string, n
 		}
 		return b
 	}
-	at := time.Now().UTC().Add(-time.Second)
+	// Keep the pair and report simultaneous at a precision PostgreSQL would round up.
+	at := time.Now().UTC().Add(-time.Second).Truncate(time.Microsecond).Add(800 * time.Nanosecond)
 	var discovery, screen, id int64
 	if err := s.DB.QueryRowContext(ctx, `INSERT INTO market_events(source,event_key,kind,observed_at,payload)
 	VALUES('discovery',$1,'pool.discovered',$2,$3) RETURNING sequence`, pool, at, encode(pair)).Scan(&discovery); err != nil {

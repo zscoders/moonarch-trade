@@ -287,11 +287,10 @@ func exitMarket(ctx context.Context, tx *sql.Tx, e engineRow, p exposure, wantMo
 	if p.Reason == "OPERATOR_EXIT" || p.Reason == "SECURITY_GATE" {
 		return p.Reason, false, nil
 	}
-	var report, raw []byte
-	var pairAt *time.Time
+	var report, raw, pairAt []byte
 	var issue string
 	err := tx.QueryRowContext(ctx, `SELECT report,CASE WHEN $2 THEN evidence->'pair' END,
- CASE WHEN $2 THEN (evidence->>'pairAt')::timestamptz END,
+ CASE WHEN $2 THEN evidence->'pairAt' END,
  CASE WHEN $2 THEN coalesce(evidence#>>'{issues,dex}','') ELSE '' END
  FROM token_security_snapshots WHERE discovery=$1 ORDER BY id DESC LIMIT 1`, p.Discovery, wantMomentum).Scan(&report, &raw, &pairAt, &issue)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -313,12 +312,14 @@ func exitMarket(ctx context.Context, tx *sql.Tx, e engineRow, p exposure, wantMo
 	if p.Reason != "" {
 		return p.Reason, false, nil
 	}
-	if !wantMomentum || pairAt == nil || !paper.Fresh(*pairAt, now, 90*time.Second) || !paper.Fresh(r.AsOf, now, 90*time.Second) {
+	if !wantMomentum || !paper.Fresh(r.AsOf, now, 90*time.Second) {
 		return "", false, nil
 	}
-	r.PairAt = pairAt
-	if err = r.readMarket(raw, issue); err != nil {
+	if err = r.readMarket(raw, pairAt, issue); err != nil {
 		return "", false, err
+	}
+	if r.PairAt == nil || !paper.Fresh(*r.PairAt, now, 90*time.Second) {
+		return "", false, nil
 	}
 	return "", r.Change5mPct != nil && *r.Change5mPct > 0 && r.Buys5m != nil && r.Sells5m != nil && *r.Sells5m >= 0 && *r.Buys5m > *r.Sells5m, nil
 }

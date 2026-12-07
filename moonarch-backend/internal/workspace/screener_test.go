@@ -20,10 +20,15 @@ func TestScreenerSuppressesUnverifiedMomentum(t *testing.T) {
 		{"", "UNAVAILABLE", "mint", 0},
 		{"", "", "different", 0},
 		{"", "", "mint", 91 * time.Second},
+		{"", "", "mint", -time.Nanosecond},
 	} {
 		at := now.Add(-tc.age)
-		r := ScreeningObservation{Gates: []shield.Gate{{Code: tc.reason}}, PairAt: &at, AsOf: now, DEX: "orca", Mint: tc.mint, Pool: "pool"}
-		if err := r.readMarket(raw, tc.issue); err != nil || r.Change5mPct != nil || r.MarketCapUSD != nil || r.watchable(now) {
+		pairAt, err := json.Marshal(at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := ScreeningObservation{Gates: []shield.Gate{{Code: tc.reason}}, AsOf: now, DEX: "orca", Mint: tc.mint, Pool: "pool"}
+		if err := r.readMarket(raw, pairAt, tc.issue); err != nil || r.Change5mPct != nil || r.MarketCapUSD != nil || r.watchable(now) {
 			t.Fatalf("invalid evidence produced market data: %+v %v", tc, err)
 		}
 	}

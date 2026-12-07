@@ -132,7 +132,7 @@ FROM volume CROSS JOIN counts`).Scan(&result.AsOf, &result.Through, &result.Scre
     SELECT id,true AS recent,false AS fresh FROM recent UNION ALL SELECT id,false,true FROM fresh
   ) u GROUP BY id
 )
-SELECT s.id,s.report,s.evidence->'pair',(s.evidence->>'pairAt')::timestamptz,
+SELECT s.id,s.report,s.evidence->'pair',s.evidence->'pairAt',
        coalesce(s.evidence#>>'{issues,dex}',''),c.recent,c.fresh
 FROM chosen c JOIN token_security_snapshots s ON s.id=c.id ORDER BY s.id DESC`)
 	if err != nil {
@@ -142,8 +142,7 @@ FROM chosen c JOIN token_security_snapshots s ON s.id=c.id ORDER BY s.id DESC`)
 	for rows.Next() {
 		var row ScreeningObservation
 		var id int64
-		var pairAt *time.Time
-		var report, pair []byte
+		var report, pair, pairAt []byte
 		var issue string
 		var recent, fresh bool
 		if err = rows.Scan(&id, &report, &pair, &pairAt, &issue, &recent, &fresh); err != nil {
@@ -153,10 +152,7 @@ FROM chosen c JOIN token_security_snapshots s ON s.id=c.id ORDER BY s.id DESC`)
 			return result, err
 		}
 		row.Snapshot = id
-		if pairAt != nil && !pairAt.IsZero() {
-			row.PairAt = pairAt
-		}
-		if err = row.readMarket(pair, issue); err != nil {
+		if err = row.readMarket(pair, pairAt, issue); err != nil {
 			return result, err
 		}
 		if recent {
@@ -177,11 +173,23 @@ FROM chosen c JOIN token_security_snapshots s ON s.id=c.id ORDER BY s.id DESC`)
 	return result, tx.Commit()
 }
 
-func (r *ScreeningObservation) readMarket(raw []byte, issue string) error {
+func (r *ScreeningObservation) readMarket(raw, rawPairAt []byte, issue string) error {
+	// Both timestamps come from the archived JSON. Casting just the pair time to
+	// timestamptz can round it past the report's nanosecond-precision AsOf.
+	var at time.Time
+	if len(rawPairAt) > 0 {
+		if err := json.Unmarshal(rawPairAt, &at); err != nil {
+			return err
+		}
+	}
+	if at.IsZero() {
+		return nil
+	}
+	r.PairAt = &at
 	invalid := slices.ContainsFunc(r.Gates, func(g shield.Gate) bool {
 		return g.Code == "DISCOVERY_INVALID" || g.Code == "PAIR_MISMATCH"
 	})
-	if invalid || issue != "" || len(raw) == 0 || r.PairAt == nil || !paper.Fresh(*r.PairAt, r.AsOf, 90*time.Second) {
+	if invalid || issue != "" || len(raw) == 0 || !paper.Fresh(at, r.AsOf, 90*time.Second) {
 		return nil
 	}
 	var p shield.Pair
