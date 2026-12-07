@@ -351,3 +351,29 @@ func (s Store) Sources(ctx context.Context) ([]SourceState, error) {
 	}
 	return out, rows.Err()
 }
+
+// CatalogMintPage walks known target pools in stable mint order. Discovery
+// values only schedule reads; entry always requires a fresh independent screen.
+func (s Store) CatalogMintPage(ctx context.Context, after string) ([]string, error) {
+	rows, err := s.DB.QueryContext(ctx, `WITH pairs AS (
+ SELECT payload#>>'{baseToken,address}' mint,
+ CASE WHEN jsonb_typeof(payload->'marketCap')='number' THEN (payload->>'marketCap')::numeric END cap,
+ CASE WHEN jsonb_typeof(payload#>'{liquidity,usd}')='number' THEN (payload#>>'{liquidity,usd}')::numeric END depth
+ FROM market_events WHERE source='discovery' AND kind='pool.discovered'
+ AND payload->>'dexId' IN ('pumpswap','orca')
+ ) SELECT DISTINCT mint FROM pairs WHERE mint>$1 AND cap BETWEEN 100000 AND 50000000
+ AND depth>=least(100000,greatest(20000,ceil(cap/10))) ORDER BY mint LIMIT 30`, after)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var mints []string
+	for rows.Next() {
+		var mint string
+		if err := rows.Scan(&mint); err != nil {
+			return nil, err
+		}
+		mints = append(mints, mint)
+	}
+	return mints, rows.Err()
+}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -17,6 +18,7 @@ import (
 // OrganicAdmission records the observation that led discovery to a mint.
 // The security worker independently captures its own point-in-time evidence.
 type OrganicAdmission struct {
+	Listing          string    `json:"listing,omitempty"`
 	StatsAt          time.Time `json:"statsAt"`
 	BuyVolume        float64   `json:"buyVolume1h"`
 	BuyOrganicVolume float64   `json:"buyOrganicVolume1h"`
@@ -37,6 +39,13 @@ func (j Jupiter) Discover(ctx context.Context, cursor Cursor) (Batch, error) {
 	var orcaNext string
 	var rayErr, orcaErr error
 	var wg sync.WaitGroup
+	catalogDue := j.CatalogMintPage != nil && now.Unix() >= cursor.CatalogFlowNext
+	var catalog []Event
+	var after string
+	var catalogErr error
+	if catalogDue {
+		wg.Go(func() { catalog, after, catalogErr = j.catalogFlow(ctx, now, cursor.CatalogFlowAfter) })
+	}
 	if rayDue {
 		wg.Go(func() { raydium, rayPage, rayErr = reader.raydiumPage(ctx, cursor.RaydiumPage) })
 	}
@@ -85,7 +94,14 @@ func (j Jupiter) Discover(ctx context.Context, cursor Cursor) (Batch, error) {
 	if orcaErr != nil {
 		b.Cursor.OrcaRetry = now.Add(time.Minute).Unix()
 	}
-	combined := errors.Join(listingErr, flowErr, trendErr, rayErr, orcaErr)
+	if catalogDue {
+		b.Cursor.CatalogFlowNext = now.Add(time.Minute).Unix()
+		if catalogErr == nil {
+			b.Cursor.CatalogFlowAfter = after
+			b.Events = append(b.Events, catalog...)
+		}
+	}
+	combined := errors.Join(listingErr, flowErr, trendErr, rayErr, orcaErr, catalogErr)
 	if combined == nil && (b.Cursor.OrcaRetry > now.Unix() || b.Cursor.RaydiumRetry > now.Unix()) ||
 		combined != nil && (len(b.Events) > 0 || rayDue && rayErr == nil || orcaDue && orcaErr == nil) {
 		b.Status = "PARTIAL"
@@ -94,7 +110,41 @@ func (j Jupiter) Discover(ctx context.Context, cursor Cursor) (Batch, error) {
 }
 
 func (j Jupiter) organicPools(ctx context.Context, now time.Time, offset int) ([]Event, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.jup.ag/tokens/v2/tag?query=verified", nil)
+	return j.readOrganicPools(ctx, now, offset, nil)
+}
+
+func (j Jupiter) catalogFlow(ctx context.Context, now time.Time, after string) ([]Event, string, error) {
+	mints, err := j.CatalogMintPage(ctx, after)
+	if err != nil {
+		return nil, after, err
+	}
+	if len(mints) == 0 {
+		return nil, "", nil
+	}
+	for _, mint := range mints {
+		if !shield.ValidKey(mint) {
+			return nil, after, Issue("INVALID_CATALOG_MINT")
+		}
+	}
+	events, _, err := j.readOrganicPools(ctx, now, 0, mints)
+	if err != nil {
+		return nil, after, err
+	}
+	next := ""
+	if len(mints) == 30 {
+		next = mints[len(mints)-1]
+	}
+	return events, next, nil
+}
+
+func (j Jupiter) readOrganicPools(ctx context.Context, now time.Time, offset int, requested []string) ([]Event, int, error) {
+	endpoint := "https://api.jup.ag/tokens/v2/tag?query=verified"
+	listing := "verified_tag"
+	if len(requested) > 0 {
+		endpoint = "https://api.jup.ag/tokens/v2/search?query=" + strings.Join(requested, ",")
+		listing = "catalog_mints"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, offset, err
 	}
@@ -122,6 +172,9 @@ func (j Jupiter) organicPools(ctx context.Context, now time.Time, offset int) ([
 	admissions := map[string]*OrganicAdmission{}
 	var mints []string
 	for _, t := range tokens {
+		if len(requested) > 0 && (!slices.Contains(requested, t.ID) || t.OrganicScore == nil || *t.OrganicScore < 60) {
+			continue
+		}
 		s := t.Stats1h
 		if !shield.ValidKey(t.ID) || t.ID == sol || t.ID == usdc || admissions[t.ID] != nil ||
 			t.MintAuthority != "" || t.FreezeAuthority != "" || !paper.InMarketCapRange(t.Mcap) ||
@@ -130,7 +183,7 @@ func (j Jupiter) organicPools(ctx context.Context, now time.Time, offset int) ([
 			continue
 		}
 		mints = append(mints, t.ID)
-		admissions[t.ID] = &OrganicAdmission{t.UpdatedAt, *s.BuyVolume, *s.BuyOrganicVolume, t.OrganicScore}
+		admissions[t.ID] = &OrganicAdmission{Listing: listing, StatsAt: t.UpdatedAt, BuyVolume: *s.BuyVolume, BuyOrganicVolume: *s.BuyOrganicVolume, OrganicScore: t.OrganicScore}
 	}
 	if len(mints) == 0 {
 		return nil, 0, nil

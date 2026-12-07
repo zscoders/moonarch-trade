@@ -33,15 +33,15 @@ func EvaluateVersion(version string, c Candidate, e Evidence) Report {
 	}
 	l := pair.Liquidity.USD
 	floor := LiquidityFloor(version, pair.MarketCap)
-	if version == Version {
+	if UsesCapBands(version) {
 		r.Features["minLiquidityUsd"] = floor
 	}
 	switch {
 	case l == nil || *l < 0:
 		r.gate("Pool", "UNKNOWN", "DEPTH_UNKNOWN", "USD liquidity is missing.")
-	case version == Version && *l < floor:
+	case UsesCapBands(version) && *l < floor:
 		r.gate("Pool", "RISK", "LOW_LIQUIDITY", fmt.Sprintf("Pool liquidity $%.0f is below the $%.0f market-cap tier floor.", *l, floor))
-	case version == Version:
+	case UsesCapBands(version):
 		r.gate("Pool", "PASS", "DEPTH_CHECKED", fmt.Sprintf("Pool liquidity $%.0f meets the $%.0f market-cap tier floor.", *l, floor))
 	case *l < 100000:
 		r.gate("Pool", "RISK", "LOW_LIQUIDITY", fmt.Sprintf("Pool liquidity is $%.0f, below the $100,000 research floor.", *l))
@@ -72,7 +72,7 @@ func EvaluateVersion(version string, c Candidate, e Evidence) Report {
 			p, validPool = poolChecks(&r, c, e)
 		}
 		if validPool {
-			if (version == PositionLockVersion || version == FeeOffsetVersion || version == Version) && c.Pair.DexID == "orca" {
+			if (version == PositionLockVersion || version == FeeOffsetVersion || UsesCapBands(version)) && c.Pair.DexID == "orca" {
 				whirlpoolActivity(&r, p, e.Trace, e.Chain.Slot)
 			} else if version == WhirlpoolVersion && c.Pair.DexID == "orca" {
 				r.gate("Pool", "UNKNOWN", "WHIRLPOOL_ACTIVITY_UNVERIFIED", "Whirlpool position and creator activity have no verified transaction classification.")
@@ -223,12 +223,16 @@ func flowChecks(r *Report, p Pair, e Evidence) {
 	}
 	b, v := *s.BuyVolume, *s.SellVolume
 	r.Features["netVolumeFlow1h"] = (b - v) / (b + v)
-	if s.BuyOrganicVolume == nil || s.SellOrganicVolume == nil || *s.BuyOrganicVolume < 0 || *s.SellOrganicVolume < 0 || *s.BuyOrganicVolume > b || *s.SellOrganicVolume > v || b == 0 {
+	missingSell := s.SellOrganicVolume == nil
+	invalidSell := !missingSell && (*s.SellOrganicVolume < 0 || *s.SellOrganicVolume > v)
+	if s.BuyOrganicVolume == nil || *s.BuyOrganicVolume < 0 || *s.BuyOrganicVolume > b || b == 0 || invalidSell || (r.RuleVersion != Version && missingSell) {
 		r.gate("Flow", "UNKNOWN", "ORGANIC_UNKNOWN", "Organic volume by side or a positive buy denominator is missing.")
 		return
 	}
 	ratio := 100 * *s.BuyOrganicVolume / b
-	r.Features["organicVolumePct1h"] = 100 * (*s.BuyOrganicVolume + *s.SellOrganicVolume) / (b + v)
+	if !missingSell {
+		r.Features["organicVolumePct1h"] = 100 * (*s.BuyOrganicVolume + *s.SellOrganicVolume) / (b + v)
+	}
 	r.Features["organicBuyPct1h"] = ratio
 	if ratio < 60 {
 		r.gate("Flow", "RISK", "LOW_ORGANIC_BUYS", fmt.Sprintf("Jupiter classified %.1f%% of one-hour buy volume as organic (floor 60%%).", ratio))

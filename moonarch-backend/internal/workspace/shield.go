@@ -47,7 +47,7 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
     SELECT max(last_flow_observation) AS last_flow_observation FROM discovery_cohorts
     WHERE discovery=e.sequence AND cohort IN ('organic_flow','jupiter_trending_5m')
  ) flow ON true
- LEFT JOIN LATERAL (SELECT id,observed_at,evidence,rule_version FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5) ORDER BY id DESC LIMIT 1) p ON true
+ LEFT JOIN LATERAL (SELECT id,observed_at,evidence,rule_version FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5,$6) ORDER BY id DESC LIMIT 1) p ON true
  WHERE e.kind='pool.discovered' AND e.source='discovery' AND (p.id IS NULL OR p.rule_version<>$1 OR p.id<=req.after_screen OR p.observed_at<now()-interval '5 minutes')
  ORDER BY EXISTS(SELECT 1 FROM paper_positions pos WHERE pos.discovery=e.sequence AND pos.state<>'CLOSED') DESC,
  (req.discovery IS NOT NULL AND coalesce(p.id,0)<=req.after_screen) DESC,
@@ -62,7 +62,7 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
   AND flow.last_flow_observation BETWEEN now()-interval '5 minutes' AND now()) DESC,
  (coalesce((SELECT max(id) FROM token_security_snapshots),0)%2=1 AND e.payload->>'dexId' IN ('pumpswap','orca')) DESC,
  (coalesce((SELECT max(id) FROM token_security_snapshots),0)%8 IN (5,7) AND p.id IS NOT NULL) DESC,
- p.observed_at NULLS FIRST,e.sequence LIMIT 1`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
+ p.observed_at NULLS FIRST,e.sequence LIMIT 1`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -273,11 +273,11 @@ func (s Store) Token(ctx context.Context, mint string, id int64) (SecurityDetail
 func (s Store) KnownHolderAccounts(ctx context.Context, mint string) (int64, []string, error) {
 	rows, err := s.DB.QueryContext(ctx, `WITH seed AS (
  SELECT id,evidence#>'{holders,rows}' AS holders FROM token_security_snapshots
- WHERE mint=$1 AND rule_version IN ($2,$3,$4,$5,$6) AND evidence#>>'{holders,mode}'='complete'
+ WHERE mint=$1 AND rule_version IN ($2,$3,$4,$5,$6,$7) AND evidence#>>'{holders,mode}'='complete'
  AND evidence#>>'{holders,seedSnapshot}' IS NULL ORDER BY id DESC LIMIT 1
 )
 SELECT id,h->>'Address' FROM seed CROSS JOIN LATERAL jsonb_array_elements(holders) h
-ORDER BY (h->>'Amount')::numeric DESC,h->>'Address' LIMIT 99`, mint, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion)
+ORDER BY (h->>'Amount')::numeric DESC,h->>'Address' LIMIT 99`, mint, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion)
 	if err != nil {
 		return 0, nil, err
 	}

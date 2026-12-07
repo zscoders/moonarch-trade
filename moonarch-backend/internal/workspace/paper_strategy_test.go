@@ -73,6 +73,9 @@ func TestPaperStrategySwitchAndModelDecisions(t *testing.T) {
 	if p.Strategy != paper.CandidatePolicy || p.State != "RUNNING" || p.LocalDecisions != 0 || p.Active != 0 {
 		t.Fatalf("switch or in-flight cancellation failed: strategy=%s entries=%d", p.Strategy, p.LocalDecisions)
 	}
+	if p.Growth.ModelSupport == nil || p.Growth.ModelSupport.HasModel {
+		t.Fatal("new AR-S2 workspace should show it is awaiting its first model")
+	}
 	var mint string
 	check(s.DB.QueryRowContext(ctx, "SELECT mint FROM token_security_snapshots WHERE id=$1", id).Scan(&mint))
 	detail, err := s.Token(ctx, mint, id)
@@ -110,6 +113,9 @@ func TestPaperStrategySwitchAndModelDecisions(t *testing.T) {
 	check(err)
 	if p.LocalDecisions != 0 {
 		t.Fatal("missing or non-causal prediction consumed the screen")
+	}
+	if ready := p.Growth.ModelSupport; ready == nil || !ready.HasModel || ready.HasBounds || ready.Eligible != 0 {
+		t.Fatalf("model with no eligible samples reported usable coverage: %+v", ready)
 	}
 	predict("prior", "WAIT", "CALIBRATION_INCOMPLETE")
 	check(s.entry(ctx, CycleQuote{}))

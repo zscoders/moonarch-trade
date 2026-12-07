@@ -74,7 +74,7 @@ func run() error {
 		return err
 	}
 	reader := market.Reader{Client: client}
-	jupiter := market.Jupiter{Client: client, APIKey: os.Getenv("JUPITER_API_KEY")}
+	jupiter := market.Jupiter{CatalogMintPage: store.CatalogMintPage, Client: client, APIKey: os.Getenv("JUPITER_API_KEY")}
 	wake := make(chan struct{}, 1)
 	var workers sync.WaitGroup
 	workers.Go(func() { store.RunExits(ctx, jupiter) })

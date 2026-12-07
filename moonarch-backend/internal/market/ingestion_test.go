@@ -124,7 +124,7 @@ func TestJupiterQuotePair(t *testing.T) {
 				}
 				return providerResponse(v), nil
 			})}
-			batch, attempts, err := (Jupiter{client, "fixture"}).roundTrip(context.Background(), sol, true)
+			batch, attempts, err := (Jupiter{Client: client, APIKey: "fixture"}).roundTrip(context.Background(), sol, true)
 			if len(attempts) != 2 || attempts[0].Direction != "quote.buy" || attempts[0].Amount != "1000000" || !strings.Contains(string(attempts[0].Response), "preserve me") || attempts[1].Parent != "1" || attempts[1].Amount != "16400000" || attempts[1].ReceivedAt.Before(attempts[0].ReceivedAt) {
 				t.Fatalf("invalid raw linkage: %+v", attempts)
 			}

@@ -16,17 +16,17 @@ type NativeReference struct {
 	Sell         Quote `json:"sell"`
 }
 
-func checkFeeOffsetDepth(r *Report, p PoolState, vault *Account, units uint64, ref *NativeReference) {
+func checkFeeOffsetDepth(r *Report, p PoolState, vault *Account, units uint64, ref *NativeReference, base *big.Int) {
 	if units <= p.FeeOffset {
 		r.gate("Pool", "RISK", "EFFECTIVE_QUOTE_EMPTY", "Accrued fees consume the entire verified quote vault.")
 		return
 	}
 	usable := units - p.FeeOffset
 	r.gate("Pool", "PASS", "VIRTUAL_FEE_OFFSET", fmt.Sprintf("The signed reserve offsets exactly %d protocol and creator fee units. %d quote units remain in the vault.", p.FeeOffset, usable))
-	checkFundedDepth(r, p.Quote, vault, usable, ref)
+	checkFundedDepth(r, p.Quote, vault, usable, ref, base)
 }
 
-func checkFundedDepth(r *Report, quote string, vault *Account, usable uint64, ref *NativeReference) {
+func checkFundedDepth(r *Report, quote string, vault *Account, usable uint64, ref *NativeReference, base *big.Int) {
 	// Only the supported SPL quote assets have known atomic units. Requiring
 	// the quote side alone to meet the floor gives a sufficient lower bound.
 	if vault.Owner == SPL {
@@ -40,8 +40,23 @@ func checkFundedDepth(r *Report, quote string, vault *Account, usable uint64, re
 		if floor != nil {
 			marked, _ := floor.Float64()
 			r.Features["effectiveQuoteVaultUsd"] = marked / 1e6
-			if threshold := r.Features["minLiquidityUsd"]; r.RuleVersion == Version && threshold > 0 {
-				if floor.Cmp(big.NewInt(int64(threshold)*1_000_000)) >= 0 {
+			if threshold := r.Features["minLiquidityUsd"]; UsesCapBands(r.RuleVersion) && threshold > 0 {
+				required := big.NewInt(int64(threshold) * 1_000_000)
+				if r.RuleVersion == Version && base != nil {
+					// Limit the volatile side to the amount backed by the real quote side.
+					credit := new(big.Int).Set(base)
+					if credit.Cmp(floor) > 0 {
+						credit.Set(floor)
+					}
+					total := new(big.Int).Add(floor, credit)
+					marked, _ := total.Float64()
+					r.Features["fundedDepthUsd"] = marked / 1e6
+					if total.Cmp(required) >= 0 {
+						r.gate("Pool", "PASS", "EFFECTIVE_DEPTH_CHECKED", fmt.Sprintf("Both funded vaults cover the $%.0f tier floor at verified quote marks.", threshold))
+						return
+					}
+				}
+				if floor.Cmp(required) >= 0 {
 					r.gate("Pool", "PASS", "EFFECTIVE_DEPTH_CHECKED", fmt.Sprintf("Verified funded quote vault covers the $%.0f tier floor.", threshold))
 				} else {
 					r.gate("Pool", "UNKNOWN", "EFFECTIVE_DEPTH_UNVERIFIED", fmt.Sprintf("Funded quote vault alone does not establish the $%.0f tier floor.", threshold))
@@ -54,7 +69,7 @@ func checkFundedDepth(r *Report, quote string, vault *Account, usable uint64, re
 			}
 		}
 	}
-	if r.RuleVersion == Version && r.Features["minLiquidityUsd"] > 0 {
+	if UsesCapBands(r.RuleVersion) && r.Features["minLiquidityUsd"] > 0 {
 		r.gate("Pool", "UNKNOWN", "EFFECTIVE_DEPTH_UNVERIFIED", "A verified quote-vault USD reference is unavailable.")
 		return
 	}
@@ -81,4 +96,26 @@ func markSOLVault(units uint64, at time.Time, ref *NativeReference) *big.Int {
 	value := new(big.Int).SetUint64(units)
 	value.Mul(value, new(big.Int).SetUint64(min(out, 1_000_000)))
 	return value.Quo(value, new(big.Int).SetUint64(input))
+}
+
+// baseMark values verified base-token atoms at the linked one-USDC sell floor.
+// This is a TVL mark, not a quote to liquidate the vault.
+func baseMark(r *Report, units uint64, e Evidence) *big.Int {
+	if r.RuleVersion != Version || !e.ReverseAtMinimum || units == 0 {
+		return nil
+	}
+	probe := Report{Mint: r.Mint, AsOf: r.AsOf, Verdict: "PASS", Features: map[string]float64{}}
+	quoteChecks(&probe, e)
+	if probe.Verdict != "PASS" {
+		return nil
+	}
+	sell := e.Quotes[1].Order
+	input, err := strconv.ParseUint(sell.InAmount, 10, 64)
+	out, err2 := strconv.ParseUint(sell.OtherAmountThreshold, 10, 64)
+	if err != nil || err2 != nil || input == 0 {
+		return nil
+	}
+	total := new(big.Int).SetUint64(units)
+	total.Mul(total, new(big.Int).SetUint64(min(out, 1_000_000)))
+	return total.Quo(total, new(big.Int).SetUint64(input))
 }

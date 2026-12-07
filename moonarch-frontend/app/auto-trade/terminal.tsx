@@ -281,7 +281,11 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
             · {paper ? "Paper" : "Live Market"} workspace
           </div>
           {desk?.strategy === "AR-S2/micro-candidate-1" && (
-            <Note>Entries require a model BUY for the current screen.</Note>
+            <Note>{desk.growth?.modelSupport && !desk.growth.modelSupport.hasModel
+              ? "Waiting for the first trained AR-S2 model."
+              : desk.growth?.modelSupport && !desk.growth.modelSupport.hasBounds
+                ? `AR-S2 is collecting eligible training samples (${desk.growth.modelSupport.eligible}). Paper buys are waiting for model coverage.`
+                : "Entries require a model BUY for the current screen."}</Note>
           )}
         </div>
         <ButtonLink

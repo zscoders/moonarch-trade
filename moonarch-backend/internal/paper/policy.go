@@ -97,7 +97,7 @@ func Assess(r shield.Report, e shield.Evidence, smart bool, now time.Time) Decis
 		d.Reason = "SCREEN_STALE"
 		return d
 	}
-	if !InMarketCapRange(e.Pair.MarketCap) || (r.RuleVersion != shield.Version && *e.Pair.MarketCap < 200_000) || e.Pair.PairCreatedAt <= 0 || now.Sub(time.UnixMilli(e.Pair.PairCreatedAt)) < MinPoolAge || e.Stats.OrganicScore == nil || *e.Stats.OrganicScore < 60 || f["controlClusters"] < 300 {
+	if !InMarketCapRange(e.Pair.MarketCap) || (!shield.UsesCapBands(r.RuleVersion) && *e.Pair.MarketCap < 200_000) || e.Pair.PairCreatedAt <= 0 || now.Sub(time.UnixMilli(e.Pair.PairCreatedAt)) < MinPoolAge || e.Stats.OrganicScore == nil || *e.Stats.OrganicScore < 60 || f["controlClusters"] < 300 {
 		d.Reason = "ENTRY_PROFILE_INCOMPLETE_OR_OUTSIDE_LIMITS"
 		return d
 	}

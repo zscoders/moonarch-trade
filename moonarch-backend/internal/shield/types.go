@@ -10,11 +10,12 @@ const LegacyVersion = "ar-shield/1"
 const WhirlpoolVersion = "ar-shield/2"
 const PositionLockVersion = "ar-shield/3"
 const FeeOffsetVersion = "ar-shield/4"
-const Version = "ar-shield/5"
+const CapBandVersion = "ar-shield/5"
+const Version = "ar-shield/6"
 const WrappedSOL = "So11111111111111111111111111111111111111112"
 
 func SupportsVersion(version string) bool {
-	return version == LegacyVersion || version == WhirlpoolVersion || version == PositionLockVersion || version == FeeOffsetVersion || version == Version
+	return version == LegacyVersion || version == WhirlpoolVersion || version == PositionLockVersion || version == FeeOffsetVersion || UsesCapBands(version)
 }
 
 const (

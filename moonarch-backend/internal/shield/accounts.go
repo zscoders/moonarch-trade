@@ -220,8 +220,8 @@ func poolChecks(r *Report, c Candidate, e Evidence) (PoolState, bool) {
 		r.gate("Pool", "UNKNOWN", "POOL_LAYOUT", "The pool layout or reserve model could not be verified.")
 		return p, false
 	}
-	usesFeeModel := r.RuleVersion == FeeOffsetVersion || r.RuleVersion == Version
-	fundedBoost := r.RuleVersion == Version && p.Boost > 0
+	usesFeeModel := r.RuleVersion == FeeOffsetVersion || UsesCapBands(r.RuleVersion)
+	fundedBoost := UsesCapBands(r.RuleVersion) && p.Boost > 0
 	if (usesFeeModel && p.UnprovenReserves && !fundedBoost) || (!usesFeeModel && p.Unsupported) {
 		r.gate("Pool", "UNKNOWN", "POOL_VARIANT", "This Pool uses a virtual reserve or an unsupported operating mode.")
 	}
@@ -229,7 +229,7 @@ func poolChecks(r *Report, c Candidate, e Evidence) (PoolState, bool) {
 		r.gate("Pool", "RISK", "POOL_IDENTITY", "Pool mints or vault identities disagree with the discovery record.")
 		return p, false
 	}
-	_, baseOK := Vault(chain.Values[p.BaseVault], p.Base, r.Pool)
+	baseUnits, baseOK := Vault(chain.Values[p.BaseVault], p.Base, r.Pool)
 	quoteUnits, quoteOK := Vault(chain.Values[p.QuoteVault], p.Quote, r.Pool)
 	if !baseOK || !quoteOK {
 		r.gate("Pool", "UNKNOWN", "POOL_VAULTS", "Both funded, pool-controlled vaults must be verified.")
@@ -240,10 +240,10 @@ func poolChecks(r *Report, c Candidate, e Evidence) (PoolState, bool) {
 			r.gate("Pool", "RISK", "BOOST_EXCEEDS_FUNDED_RESERVES", "Pricing boost exceeds the fee-adjusted real quote vault.")
 		} else {
 			r.gate("Pool", "PASS", "BOOST_BOUNDED", "Verified pricing boost is covered by the fee-adjusted quote vault.")
-			checkFundedDepth(r, p.Quote, chain.Values[p.QuoteVault], quoteUnits-p.PendingFees, e.NativeReference)
+			checkFundedDepth(r, p.Quote, chain.Values[p.QuoteVault], quoteUnits-p.PendingFees, e.NativeReference, baseMark(r, baseUnits, e))
 		}
 	} else if usesFeeModel && p.FeeOffset != 0 {
-		checkFeeOffsetDepth(r, p, chain.Values[p.QuoteVault], quoteUnits, e.NativeReference)
+		checkFeeOffsetDepth(r, p, chain.Values[p.QuoteVault], quoteUnits, e.NativeReference, baseMark(r, baseUnits, e))
 	}
 	lp, supply, lpOK := readMint(chain.Values[p.LP])
 	if !lpOK || p.Issued == 0 || supply > p.Issued || string(lp.MintAuthority) != strconv.Quote(r.Pool) || string(lp.FreezeAuthority) != "null" || len(lp.Extensions) > 0 {

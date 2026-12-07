@@ -65,6 +65,7 @@ export type Desk = {
   realized: string | null;
   fees: string | null;
   growth?: {
+    modelSupport?: { hasModel: boolean; eligible: number; hasBounds: boolean };
     settledEquity: string;
     nextEntry: string;
     profitTargetMin: string;

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"moonarch-backend/internal/paper"
 )
 
 var ErrSession = errors.New("unknown workspace session")
@@ -54,16 +56,23 @@ type Portfolio struct {
 }
 
 type PaperGrowth struct {
-	SettledEquity        int64 `json:"settledEquity,string"`
-	NextEntry            int64 `json:"nextEntry,string"`
-	ProfitTargetMin      int64 `json:"profitTargetMin,string"`
-	ProfitTargetMax      int64 `json:"profitTargetMax,string"`
-	Milestone            int64 `json:"milestone,string"`
-	SlotsUsed            int   `json:"slotsUsed"`
-	SlotsLimit           int   `json:"slotsLimit"`
-	ClosedPositions      int   `json:"closedPositions"`
-	PositionsAtTarget    int   `json:"positionsAtTarget"`
-	PositionsAboveTarget int   `json:"positionsAboveTarget"`
+	ModelSupport         *TrainingSupport `json:"modelSupport,omitempty"`
+	SettledEquity        int64            `json:"settledEquity,string"`
+	NextEntry            int64            `json:"nextEntry,string"`
+	ProfitTargetMin      int64            `json:"profitTargetMin,string"`
+	ProfitTargetMax      int64            `json:"profitTargetMax,string"`
+	Milestone            int64            `json:"milestone,string"`
+	SlotsUsed            int              `json:"slotsUsed"`
+	SlotsLimit           int              `json:"slotsLimit"`
+	ClosedPositions      int              `json:"closedPositions"`
+	PositionsAtTarget    int              `json:"positionsAtTarget"`
+	PositionsAboveTarget int              `json:"positionsAboveTarget"`
+}
+
+type TrainingSupport struct {
+	HasModel  bool `json:"hasModel"`
+	Eligible  int  `json:"eligible"`
+	HasBounds bool `json:"hasBounds"`
 }
 
 func (s Store) Portfolio(ctx context.Context, session string) (Portfolio, error) {
@@ -98,6 +107,18 @@ func (s Store) Portfolio(ctx context.Context, session string) (Portfolio, error)
 	}
 	p.Active = growth.SlotsUsed
 	growth.ClosedPositions = p.Closed
+	if p.Strategy == paper.CandidatePolicy {
+		var support TrainingSupport
+		err = tx.QueryRowContext(ctx, `SELECT coalesce((artifact->>'eligibleTraining')::int,0),
+    coalesce(jsonb_typeof(artifact->'coverage')='object' AND artifact->'coverage'<>'{}'::jsonb,false)
+   FROM research_runs WHERE report#>>'{manifest,policy}'=$1 AND created_at<=now()
+   ORDER BY screen_through DESC,quote_through DESC,created_at DESC,id DESC LIMIT 1`, p.Strategy).Scan(&support.Eligible, &support.HasBounds)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return p, err
+		}
+		support.HasModel = err == nil
+		growth.ModelSupport = &support
+	}
 	p.Growth = &growth
 	for _, set := range []struct {
 		out   *json.RawMessage

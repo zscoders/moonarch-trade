@@ -22,19 +22,21 @@ type Event struct {
 }
 
 type Cursor struct {
-	ListingsNext   int64  `json:"listingsNext,omitempty"`
-	RaydiumRetry   int64  `json:"raydiumRetry,omitempty"`
-	OrcaRetry      int64  `json:"orcaRetry,omitempty"`
-	RaydiumPage    int    `json:"raydiumPage,omitempty"`
-	OrcaNext       string `json:"orcaNext,omitempty"`
-	TrendingOffset int    `json:"trendingOffset,omitempty"`
-	TrendingNext   int64  `json:"trendingNext,omitempty"`
-	OrganicNext    int64  `json:"organicNext,omitempty"`
-	OrganicOffset  int    `json:"organicOffset,omitempty"`
-	Head           string `json:"head,omitempty"`
-	Target         string `json:"target,omitempty"`
-	Before         string `json:"before,omitempty"`
-	PaperPage      int    `json:"paperPage,omitempty"`
+	CatalogFlowAfter string `json:"catalogFlowAfter,omitempty"`
+	CatalogFlowNext  int64  `json:"catalogFlowNext,omitempty"`
+	ListingsNext     int64  `json:"listingsNext,omitempty"`
+	RaydiumRetry     int64  `json:"raydiumRetry,omitempty"`
+	OrcaRetry        int64  `json:"orcaRetry,omitempty"`
+	RaydiumPage      int    `json:"raydiumPage,omitempty"`
+	OrcaNext         string `json:"orcaNext,omitempty"`
+	TrendingOffset   int    `json:"trendingOffset,omitempty"`
+	TrendingNext     int64  `json:"trendingNext,omitempty"`
+	OrganicNext      int64  `json:"organicNext,omitempty"`
+	OrganicOffset    int    `json:"organicOffset,omitempty"`
+	Head             string `json:"head,omitempty"`
+	Target           string `json:"target,omitempty"`
+	Before           string `json:"before,omitempty"`
+	PaperPage        int    `json:"paperPage,omitempty"`
 }
 
 type Batch struct {

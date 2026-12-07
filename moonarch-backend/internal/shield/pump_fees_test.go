@@ -96,7 +96,7 @@ func TestFeeOffsetVersionHistoryAndDepth(t *testing.T) {
 		{c.Pair.BaseToken.Address, math.MaxUint64, ref, "EFFECTIVE_DEPTH_UNVERIFIED"},
 	} {
 		r := Report{AsOf: sample.DecisionAt, Verdict: "PASS", Features: map[string]float64{}}
-		checkFeeOffsetDepth(&r, PoolState{FeeOffset: 1, Quote: tc.mint}, &Account{Owner: SPL}, tc.units, tc.ref)
+		checkFeeOffsetDepth(&r, PoolState{FeeOffset: 1, Quote: tc.mint}, &Account{Owner: SPL}, tc.units, tc.ref, nil)
 		if !has(r, tc.gate) {
 			t.Fatal(tc, r)
 		}

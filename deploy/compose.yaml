@@ -1,4 +1,4 @@
-name: moonarch-production
+gitname: moonarch-production
 x-database-client: &database-client
   DATABASE_URL: postgres://moonarch@db:5432/moonarch?sslmode=disable
   PGPASSWORD: ${POSTGRES_PASSWORD:?Set the production database password}

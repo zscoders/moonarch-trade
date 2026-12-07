@@ -67,7 +67,7 @@ func whirlpoolChecks(r *Report, c Candidate, e Evidence) (PoolState, bool) {
 	r.gate("Pool", "PASS", "WHIRLPOOL_VAULTS", "Both mints and their funded Whirlpool-controlled vaults verified at one finalized slot.")
 	// Liquidity belongs to individual positions. The pool account does not
 	// establish that every position's withdrawal rights are permanently locked.
-	if r.RuleVersion == PositionLockVersion || r.RuleVersion == FeeOffsetVersion || r.RuleVersion == Version {
+	if r.RuleVersion == PositionLockVersion || r.RuleVersion == FeeOffsetVersion || UsesCapBands(r.RuleVersion) {
 		positionChecks(r, e.WhirlpoolPositions, chain.Slot)
 	} else {
 		r.gate("Pool", "UNKNOWN", "WHIRLPOOL_POSITION_LOCKS", "Outstanding position withdrawal rights have no verified lock inventory.")

@@ -12,8 +12,9 @@ import (
 )
 
 type Jupiter struct {
-	Client *http.Client
-	APIKey string
+	CatalogMintPage func(context.Context, string) ([]string, error)
+	Client          *http.Client
+	APIKey          string
 }
 
 type observedQuote struct {
