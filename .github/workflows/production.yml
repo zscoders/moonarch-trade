@@ -64,11 +64,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Activate verified release over SSH
         env:
-          VPS_HOST: ${{ vars.VPS_HOST }}
-          VPS_USER: ${{ vars.VPS_USER }}
+          VPS_HOST: ${{ vars.VPS_HOST || '43.173.38.125' }}
+          VPS_USER: ${{ vars.VPS_USER || 'ubuntu' }}
           VPS_PORT: ${{ vars.VPS_PORT || '22' }}
-          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
           GH_TOKEN: ${{ github.token }}
           API_IMAGE: ${{ needs.publish.outputs.api }}
           WEB_IMAGE: ${{ needs.publish.outputs.web }}
@@ -80,16 +79,16 @@ jobs:
           [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$VPS_PORT" =~ ^[0-9]{1,5}$ ]]
           actor_pattern='^[a-zA-Z0-9-]+(\[bot\])?$'
           [[ "$GITHUB_ACTOR" =~ $actor_pattern ]]
-          key="$RUNNER_TEMP/deploy-key"
-          hosts="$RUNNER_TEMP/known_hosts"
-          trap 'rm -f "$key" "$hosts"' EXIT
-          printf '%s\n' "$SSH_KEY" > "$key"
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$hosts"
-          opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$hosts" -o ConnectTimeout=10 -i "$key")
+          : "${VPS_PASSWORD:?Set VPS_PASSWORD in the production environment}"
+          hosts="$GITHUB_WORKSPACE/deploy/ssh_known_hosts"
+          export SSH_ASKPASS="$GITHUB_WORKSPACE/deploy/ssh-askpass.sh" SSH_ASKPASS_REQUIRE=force
+          opts=(-o BatchMode=no -o PreferredAuthentications=password -o PubkeyAuthentication=no
+                -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519
+                -o "UserKnownHostsFile=$hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
           server="$VPS_USER@$VPS_HOST"
           upload=$(ssh "${opts[@]}" -p "$VPS_PORT" "$server" 'umask 077; mktemp -d /opt/moonarch/incoming.XXXXXXXX')
           [[ "$upload" =~ ^/opt/moonarch/incoming\.[[:alnum:]]+$ ]]
           release="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           printf 'API_IMAGE=%s\nWEB_IMAGE=%s\nRESEARCH_IMAGE=%s\nDB_IMAGE=%s\n' "$API_IMAGE" "$WEB_IMAGE" "$RESEARCH_IMAGE" "$DB_IMAGE" > "$RUNNER_TEMP/images.env"
-          scp "${opts[@]}" -P "$VPS_PORT" deploy/compose.yaml deploy/activate.sh "$RUNNER_TEMP/images.env" "$server:$upload/"
+          scp "${opts[@]}" -P "$VPS_PORT" deploy/compose.yaml deploy/activate.sh "$RUNNER_TEMP/images.env" "${server}:$upload/"
           printf '%s' "$GH_TOKEN" | ssh "${opts[@]}" -p "$VPS_PORT" "$server" "bash '$upload/activate.sh' '$upload' '$release' '$GITHUB_ACTOR'"
