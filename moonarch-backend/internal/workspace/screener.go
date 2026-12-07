@@ -13,20 +13,21 @@ import (
 )
 
 type ScreeningObservation struct {
-	Snapshot     int64         `json:"snapshot,string"`
-	Mint         string        `json:"mint"`
-	Pool         string        `json:"pool"`
-	Symbol       string        `json:"symbol"`
-	DEX          string        `json:"dex"`
-	AsOf         time.Time     `json:"asOf"`
-	Verdict      string        `json:"verdict"`
-	Gates        []shield.Gate `json:"gates"`
-	PairAt       *time.Time    `json:"pairAt"`
-	MarketCapUSD *float64      `json:"marketCapUsd"`
-	Change5mPct  *float64      `json:"change5mPct"`
-	Change1hPct  *float64      `json:"change1hPct"`
-	Buys5m       *int64        `json:"buys5m"`
-	Sells5m      *int64        `json:"sells5m"`
+	SampleEligible bool          `json:"sampleEligible"`
+	Snapshot       int64         `json:"snapshot,string"`
+	Mint           string        `json:"mint"`
+	Pool           string        `json:"pool"`
+	Symbol         string        `json:"symbol"`
+	DEX            string        `json:"dex"`
+	AsOf           time.Time     `json:"asOf"`
+	Verdict        string        `json:"verdict"`
+	Gates          []shield.Gate `json:"gates"`
+	PairAt         *time.Time    `json:"pairAt"`
+	MarketCapUSD   *float64      `json:"marketCapUsd"`
+	Change5mPct    *float64      `json:"change5mPct"`
+	Change1hPct    *float64      `json:"change1hPct"`
+	Buys5m         *int64        `json:"buys5m"`
+	Sells5m        *int64        `json:"sells5m"`
 }
 
 type DiscoveredPool struct {
@@ -133,7 +134,7 @@ FROM volume CROSS JOIN counts`).Scan(&result.AsOf, &result.Through, &result.Scre
   ) u GROUP BY id
 )
 SELECT s.id,s.report,s.evidence->'pair',s.evidence->'pairAt',
-       coalesce(s.evidence#>>'{issues,dex}',''),c.recent,c.fresh
+       coalesce(s.evidence#>>'{issues,dex}',''),s.sample_eligible,c.recent,c.fresh
 FROM chosen c JOIN token_security_snapshots s ON s.id=c.id ORDER BY s.id DESC`)
 	if err != nil {
 		return result, err
@@ -145,7 +146,7 @@ FROM chosen c JOIN token_security_snapshots s ON s.id=c.id ORDER BY s.id DESC`)
 		var report, pair, pairAt []byte
 		var issue string
 		var recent, fresh bool
-		if err = rows.Scan(&id, &report, &pair, &pairAt, &issue, &recent, &fresh); err != nil {
+		if err = rows.Scan(&id, &report, &pair, &pairAt, &issue, &row.SampleEligible, &recent, &fresh); err != nil {
 			return result, err
 		}
 		if err = json.Unmarshal(report, &row); err != nil {

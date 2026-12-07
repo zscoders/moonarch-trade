@@ -23,7 +23,20 @@ type ResearchCohort struct {
 // ExportResearch produces a compact, chronological projection of immutable replay
 // inputs. The trainer never reads mutable balances, current quotes or live trades.
 func (s Store) ExportResearch(ctx context.Context, w io.Writer, screens, quotes int64, latestOnly bool) error {
-	return s.exportResearch(ctx, w, screens, quotes, latestOnly, nil, "")
+	limit := 4096
+	if latestOnly {
+		limit = 16
+	}
+	return s.exportResearch(ctx, w, screens, quotes, limit, nil, "")
+}
+
+// ExportInferenceWindow includes prior screens for causal comparison. Exit
+// observations are deliberately excluded from the inference input.
+func (s Store) ExportInferenceWindow(ctx context.Context, w io.Writer, limit int) error {
+	if limit < 1 || limit > 4096 {
+		return ErrCursor
+	}
+	return s.exportResearch(ctx, w, -1, 0, limit, nil, "")
 }
 
 // ExportResearchRecentRule compares the same sixteen archived observations. It
@@ -32,17 +45,17 @@ func (s Store) ExportResearchRecentRule(ctx context.Context, w io.Writer, screen
 	if screens < 0 || quotes < 0 || !shield.SupportsVersion(rule) {
 		return ErrCursor
 	}
-	return s.exportResearch(ctx, w, screens, quotes, true, nil, rule)
+	return s.exportResearch(ctx, w, screens, quotes, 16, nil, rule)
 }
 
 func (s Store) ExportResearchCohort(ctx context.Context, w io.Writer, screens, quotes int64, cohort ResearchCohort) error {
 	if cohort.From < 1 || cohort.Through < cohort.From || cohort.After < cohort.Through || screens < cohort.After || quotes < 0 || !shield.SupportsVersion(cohort.Rule) {
 		return ErrCursor
 	}
-	return s.exportResearch(ctx, w, screens, quotes, false, &cohort, cohort.Rule)
+	return s.exportResearch(ctx, w, screens, quotes, 4096, &cohort, cohort.Rule)
 }
 
-func (s Store) exportResearch(ctx context.Context, w io.Writer, screens, quotes int64, latestOnly bool, cohort *ResearchCohort, rule string) error {
+func (s Store) exportResearch(ctx context.Context, w io.Writer, screens, quotes int64, limit int, cohort *ResearchCohort, rule string) error {
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return err
@@ -72,10 +85,6 @@ func (s Store) exportResearch(ctx context.Context, w io.Writer, screens, quotes 
 	}
 	if err = enc.Encode(header); err != nil {
 		return err
-	}
-	limit := 4096
-	if latestOnly {
-		limit = 16
 	}
 	selection := `SELECT * FROM token_security_snapshots WHERE id<=$1 ORDER BY id DESC LIMIT $3`
 	args := []any{screens, quotes, limit}
@@ -198,8 +207,12 @@ func (s Store) exportResearch(ctx context.Context, w io.Writer, screens, quotes 
 				delete(features, key)
 			}
 		}
-		entryGate := verified && r.Verdict == "PASS" && pairEligible && (d.Reason == "QUALIFIED" || d.Reason == "SCORE_BELOW_85")
-		record := map[string]any{"id": id, "pool": c.Sequence, "mint": r.Mint, "symbol": r.Symbol, "at": at, "verified": verified, "shield": r.Verdict, "entryGate": entryGate, "quantity": quantity, "signal": signal, "s1": d.Reason == "QUALIFIED" && entryGate, "score": d.Score, "features": features, "path": outcomes}
+		entryGate := verified && r.Verdict == "PASS" && pairEligible && d.InProfile()
+		sampleEligible := verified && !d.InProfile() && paper.SampleProbe(r, e)
+		if sampleEligible {
+			signal = paper.SampleSignal(e)
+		}
+		record := map[string]any{"id": id, "pool": c.Sequence, "mint": r.Mint, "symbol": r.Symbol, "at": at, "verified": verified, "shield": r.Verdict, "entryGate": entryGate || sampleEligible, "simulationEligible": sampleEligible, "simulationScreen": shield.SimulationScreen(r), "quantity": quantity, "signal": signal, "s1": d.Reason == "QUALIFIED" && entryGate, "score": d.Score, "features": features, "path": outcomes}
 		if rule != "" {
 			record["archivedRule"], record["archivedVerdict"], record["evaluationRule"] = originalRule, originalVerdict, rule
 			record["gates"] = r.Gates

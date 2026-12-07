@@ -1,9 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Badge, Button, Card, CardHeader, Empty, Note } from "../ui/components";
+import { memo, useEffect, useState } from "react";
+import { Badge, Card, CardHeader, Empty, Note } from "../ui/components";
+import { Icon } from "../ui/icons";
+import { CopyContract } from "../ui/copy-contract";
+import { marketCap } from "../ui/numbers";
 
 type Scan = {
+  sampleEligible: boolean;
   snapshot: string;
   mint: string;
   pool: string;
@@ -31,43 +35,88 @@ type Scanner = {
 };
 
 const time = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium", timeZone: "Asia/Jakarta" });
-const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 1 });
+const count = new Intl.NumberFormat("en-US");
 const change = new Intl.NumberFormat("en-US", { signDisplay: "exceptZero", maximumFractionDigits: 2 });
 const tokenName = (scan: Scan) => scan.symbol || scan.mint.slice(0, 8);
 const gateName = (code: string) => code.toLowerCase().replaceAll("_", " ");
 const evidence = (row: Scan) => "/api/tokens?" + new URLSearchParams({ mint: row.mint, snapshot: row.snapshot });
 
-function ScreenRow({ scan }: { scan: Scan }) {
+const ScreenRow = memo(function ScreenRow({ scan }: { scan: Scan }) {
   const blocks = scan.gates.filter((gate) => gate.status !== "PASS");
   const first = blocks.find((gate) => gate.status === "RISK") ?? blocks[0];
+  const [expanded, setExpanded] = useState(false);
+  const name = tokenName(scan);
+  const reason = first ? gateName(first.code) : scan.verdict === "PASS" ? "Required checks passed" : "See screening evidence";
+  const observed = time.format(new Date(scan.asOf));
   return (
-    <details className="scan-row">
-      <summary>
-        <time dateTime={scan.asOf} title={new Date(scan.asOf).toLocaleString()}>{time.format(new Date(scan.asOf))}</time>
-        <span className="scan-token"><strong>{tokenName(scan)}</strong><small>#{scan.snapshot} · {scan.dex}</small></span>
-        <span className="scan-reason">{first ? gateName(first.code) : scan.verdict === "PASS" ? "Required checks passed" : "See screening evidence"}{blocks.length > 1 && <small> +{blocks.length - 1}</small>}</span>
-        <Badge tone={scan.verdict === "PASS" ? "good" : "bad"}>{scan.verdict}</Badge>
-      </summary>
-      <div className="scan-evidence">
-        {blocks.map((gate) => (
-          <p key={gate.group + gate.code + gate.reason}>
+    <>
+      <tr>
+        <td><strong className="feed-symbol" title={name}>{name}</strong><CopyContract mint={scan.mint} symbol={name} /></td>
+        <td>
+          <button type="button" className="gate-detail" aria-expanded={expanded}
+            aria-label={`Inspect screen #${scan.snapshot} for ${name}`} title={reason} onClick={() => setExpanded(!expanded)}>
+            <Icon name="chevron" size={12} /><span>{reason}</span>{blocks.length > 1 && <small>+{blocks.length - 1}</small>}
+          </button>
+          <small className="feed-meta">#{scan.snapshot} · {scan.dex}<time className="inline-time" dateTime={scan.asOf}> · {observed}</time></small>
+        </td>
+        <td className="feed-shield"><Badge tone={scan.verdict === "PASS" ? "good" : "bad"}>{scan.verdict}</Badge></td>
+        <td className="scan-time"><time dateTime={scan.asOf}>{observed}</time></td>
+      </tr>
+      {expanded && <tr><td colSpan={4} className="evidence-cell">
+        <div className="scan-evidence">
+          {scan.sampleEligible && <strong>Sample eligible</strong>}
+          {blocks.map(gate => <p key={gate.group + gate.code + gate.reason}>
             <strong>{gate.status === "RISK" ? "Risk" : "Unverified"} · {gate.group}</strong> {gate.reason}
-          </p>
-        ))}
-        <a href={evidence(scan)} target="_blank" rel="noreferrer">Snapshot #{scan.snapshot} evidence ↗</a>
-      </div>
-    </details>
+          </p>)}
+          <a href={evidence(scan)} target="_blank" rel="noreferrer">Snapshot #{scan.snapshot} evidence ↗</a>
+        </div>
+      </td></tr>}
+    </>
   );
-}
+});
 
 export type ScannerReading = { data: Scanner; receivedAt: number };
+
+function DiscoveryList({ pools }: { pools: Scanner["discoveries"] }) {
+  const [mints, setMints] = useState<Record<string, string>>({});
+  const newest = pools[0].sequence;
+  const oldest = pools[pools.length - 1].sequence;
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({
+      source: "discovery", after: String(BigInt(oldest) - BigInt(1)), through: newest, limit: "4",
+    });
+    async function read() {
+      try {
+        const res = await fetch("/api/replay?" + params, { signal: controller.signal });
+        if (!res.ok) return;
+        const page: { events: { sequence: string; kind: string; payload: { baseToken?: { address?: string } } }[] } = await res.json();
+        const found: Record<string, string> = {};
+        for (const event of page.events) {
+          const mint = event.payload?.baseToken?.address;
+          if (event.kind === "pool.discovered" && mint) found[event.sequence] = mint;
+        }
+        if (!controller.signal.aborted) setMints(found);
+      } catch { /* Discovery rows stay readable if the archive is offline. */ }
+    }
+    void read();
+    return () => controller.abort();
+  }, [newest, oldest]);
+  const latest = pools[0];
+  return <details className="scan-discoveries">
+    <summary>Latest pool discovery · {latest.symbol || latest.pool.slice(0, 8)} · {time.format(new Date(latest.at))} WIB</summary>
+    {pools.map(p => <p key={p.sequence}>
+      <time dateTime={p.at}>{time.format(new Date(p.at))}</time> · {p.symbol || p.pool.slice(0, 8)} · {p.dex}{" "}
+      {mints[p.sequence] && <CopyContract mint={mints[p.sequence]} symbol={p.symbol} />}
+    </p>)}
+  </details>;
+}
 
 export function Screener({ clock, pushed, streaming }: { clock: number; pushed: ScannerReading | null; streaming: boolean }) {
   const [polled, setRead] = useState<ScannerReading | null>(null);
   const streamFresh = streaming && !!pushed && clock - pushed.receivedAt < 22_000;
   const read = pushed && (!polled || Date.parse(pushed.data.asOf) >= Date.parse(polled.data.asOf)) ? pushed : polled;
   const [offline, setOffline] = useState(false);
-  const [all, setAll] = useState(false);
   useEffect(() => {
     if (streamFresh) return;
     const controller = new AbortController();
@@ -110,40 +159,54 @@ export function Screener({ clock, pushed, streaming }: { clock: number; pushed: 
     watchEmpty = "Waiting for recent screens with a fresh market cap, price change and trade counts.";
   return (
     <div className="grid gtrade market-scanner">
-      <Card aria-labelledby="scanner-title">
+      <Card className="feed-panel" aria-labelledby="scanner-title">
         <CardHeader title="Market scanner" id="scanner-title">
           <Badge tone={(offline && !streamFresh) || delayed ? "warn" : latest ? "good" : ""}>{status}</Badge>
         </CardHeader>
-        {data && <div className="scan-stats"><span><strong>{data.counts.discovered}</strong> pools discovered</span><span title="Market cap at discovery, $100k to under $1M"><strong>{data.counts.smallCap}</strong> small-cap</span><span title="Market cap at discovery, $1M to $50M"><strong>{data.counts.midCap}</strong> mid-cap</span><span><strong>{data.screens15m}</strong> screens · 15m</span><span><strong>{data.pools15m}</strong> pools · 15m</span><span><strong>{data.counts.scanning}</strong> awaiting screening</span></div>}
-        {!!data?.discoveries?.length && <details className="scan-discoveries">
-          <summary>Latest pool discovery · {data.discoveries[0].symbol || data.discoveries[0].pool.slice(0, 8)} · {time.format(new Date(data.discoveries[0].at))} WIB</summary>
-          {data.discoveries.map((p) => <p key={p.sequence}><time dateTime={p.at}>{time.format(new Date(p.at))}</time> · {p.symbol || p.pool.slice(0, 8)} · {p.dex}</p>)}
-        </details>}
-        {rows.length ? (
-          <>
-            <div className="scan-columns scan-labels" aria-hidden="true"><span>Time · WIB</span><span>Token / screen</span><span>Gate result</span><span>Shield</span></div>
-            {(all ? rows : rows.slice(0, 4)).map((scan) => <ScreenRow key={scan.snapshot} scan={scan} />)}
-            {rows.length > 4 && <Button variant="quiet" className="scan-more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show latest four" : "Show all " + rows.length + " screens"}</Button>}
-          </>
-        ) : <Empty role="status">{offline ? "Screening feed unavailable. Reconnecting…" : data ? "Awaiting the first completed screen." : "Loading recorded screens…"}</Empty>}
+        <dl className="scan-stats">
+          {([
+            ["Discovered", data?.counts.discovered, "All discovered pools"],
+            ["Small-cap", data?.counts.smallCap, "$100k to under $1M at discovery"],
+            ["Mid-cap", data?.counts.midCap, "$1M to $50M at discovery"],
+            ["Queued", data?.counts.scanning, "Awaiting screening"],
+            ["Screens · 15m", data?.screens15m, "Screens in the last 15 minutes"],
+            ["Pools · 15m", data?.pools15m, "Distinct pools screened in the last 15 minutes"],
+          ] as const).map(([label, value, title]) => <div key={label} title={title}>
+            <dt>{label}</dt><dd>{value == null ? "—" : count.format(value)}</dd>
+          </div>)}
+        </dl>
+        <div className="feed-scroll" role="region" aria-label="Recent screens" tabIndex={0}>
+          {!!data?.discoveries?.length && <DiscoveryList pools={data.discoveries} />}
+          {rows.length ? (
+            <table className="feed-table scan-table">
+              <thead><tr><th scope="col">Token</th><th scope="col">Gate result</th><th scope="col" className="feed-shield">Shield</th><th className="scan-time" scope="col">Time · WIB</th></tr></thead>
+              <tbody>{rows.map(scan => <ScreenRow key={scan.snapshot} scan={scan} />)}</tbody>
+            </table>
+          ) : <Empty role="status">{offline ? "Screening feed unavailable. Reconnecting…" : data ? "Awaiting the first completed screen." : "Loading recorded screens…"}</Empty>}
+        </div>
       </Card>
-      <Card aria-labelledby="watch-title">
-        <CardHeader title="Momentum watch" id="watch-title"><Badge tone={offline ? "warn" : ""}>{offline ? "Disconnected" : "5 min"}</Badge></CardHeader>
-        <Note>$100k–$50M cap · Rising price and more buys than sells over 5m. Ranked by price change.</Note>
-        {watches.length ? (
-          <div className="tablewrap watch-table"><table>
-            <thead><tr><th>Token</th><th>Mcap</th><th>5m</th><th>Shield</th></tr></thead>
-            <tbody>{watches.map((scan) => (
-              <tr key={scan.pool}>
-                <td><a href={evidence(scan)} target="_blank" rel="noreferrer" aria-label={"View " + tokenName(scan) + " screening evidence"}>{tokenName(scan)} ↗</a><small>{scan.dex} · {time.format(new Date(scan.pairAt!))} WIB</small></td>
-                <td>{scan.marketCapUsd == null ? "—" : dollars.format(scan.marketCapUsd)}</td>
-                <td className="green">{scan.change5mPct == null ? "—" : change.format(scan.change5mPct) + "%"}</td>
-                <td><Badge tone={scan.verdict === "PASS" ? "good" : "bad"}>{scan.verdict}</Badge></td>
-              </tr>
-            ))}</tbody>
-          </table></div>
-        ) : <Empty>{watchEmpty}</Empty>}
-        {data && <Note className="watch-counts">Latest AR-Shield result per pool · {data.counts.candidates} passed · {data.counts.rejected} blocked</Note>}
+      <Card className="feed-panel" aria-labelledby="watch-title">
+        <CardHeader title="Momentum watch" id="watch-title"><Badge tone={offline && !streamFresh ? "warn" : ""}>{offline && !streamFresh ? "Disconnected" : "5 min"}</Badge></CardHeader>
+        <Note>$100k–$50M cap · Rising price and more buys than sells over 5m.</Note>
+        <div className="feed-scroll" role="region" aria-label="Momentum rankings" tabIndex={0}>
+          {watches.length ? (
+            <table className="feed-table watch-table">
+              <thead><tr><th scope="col">Token</th><th scope="col">Mcap</th><th scope="col" aria-sort="descending">5m ↓</th><th scope="col" className="feed-shield">Shield</th></tr></thead>
+              <tbody>{watches.map(scan => (
+                <tr key={scan.pool}>
+                  <td>
+                    <a className="feed-symbol" title={tokenName(scan)} href={evidence(scan)} target="_blank" rel="noreferrer" aria-label={"View " + tokenName(scan) + " screening evidence"}>{tokenName(scan)} ↗</a>
+                    <CopyContract mint={scan.mint} symbol={tokenName(scan)} />
+                  </td>
+                  <td title={scan.dex + " · " + time.format(new Date(scan.pairAt!)) + " WIB"}>{scan.marketCapUsd == null ? "—" : marketCap.format(scan.marketCapUsd)}</td>
+                  <td className="green">{scan.change5mPct == null ? "—" : change.format(scan.change5mPct) + "%"}</td>
+                  <td className="feed-shield"><Badge tone={scan.verdict === "PASS" ? "good" : "bad"}>{scan.verdict}</Badge></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          ) : <Empty>{watchEmpty}</Empty>}
+        </div>
+        <Note className="watch-counts">{data ? `${count.format(data.counts.candidates)} passed · ${count.format(data.counts.rejected)} blocked` : "Awaiting AR-Shield counts"} · Latest result per pool</Note>
       </Card>
     </div>
   );

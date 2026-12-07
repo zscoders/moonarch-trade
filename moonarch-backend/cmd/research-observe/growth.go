@@ -25,7 +25,7 @@ type growthBook struct{ cost, settled, free int64 }
 func roomForGrowth(ctx context.Context, conn *sql.Conn, span time.Duration) (growthBook, error) {
 	var book growthBook
 	err := conn.QueryRowContext(ctx, `SELECT c.next_entry,c.settled,c.cash-c.pending_cost FROM paper_capacity c JOIN paper_engine e USING(session_id)
- WHERE c.slots=0 AND c.next_entry>0 AND c.strategy=$1 AND e.state='RUNNING' AND e.fault=''
+ WHERE e.mode='PAPER' AND c.slots=0 AND c.next_entry>0 AND c.strategy=$1 AND e.state='RUNNING' AND e.fault=''
  AND e.exit_heartbeat>=now()-interval '12 seconds' AND e.last_audit>=now()-interval '12 seconds'
  AND NOT EXISTS (
  SELECT 1 FROM research_exit_inputs i CROSS JOIN generate_series(1,12) k

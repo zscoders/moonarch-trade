@@ -1,8 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -14,6 +16,27 @@ import (
 
 	"moonarch-backend/internal/workspace"
 )
+
+// Reconnects and new event sequences always start with a complete snapshot.
+func portfolioFrame(p workspace.Portfolio, previous *workspace.Portfolio) fiber.Map {
+	kind := "portfolio.snapshot"
+	if previous != nil && previous.Sequence == p.Sequence {
+		kind = "portfolio.update"
+		for _, field := range []struct {
+			current *json.RawMessage
+			last    json.RawMessage
+		}{
+			{&p.Rows, previous.Rows}, {&p.Recent, previous.Recent},
+			{&p.Ledger, previous.Ledger}, {&p.History, previous.History},
+			{&p.Decisions, previous.Decisions},
+		} {
+			if bytes.Equal(*field.current, field.last) {
+				*field.current = nil
+			}
+		}
+	}
+	return fiber.Map{"type": kind, "schemaVersion": 1, "sessionId": p.Session, "mode": p.Mode, "sequence": strconv.FormatInt(p.Sequence, 10), "payload": p}
+}
 
 func tokenOK(got, key string) bool {
 	return len(key) >= 32 && subtle.ConstantTimeCompare([]byte(got), []byte(key)) == 1
@@ -112,6 +135,7 @@ func paperRoutes(app *fiber.App, s workspace.Store, key string) {
 		}
 		includeMarket := c.Query("market") == "1"
 		includeScanner := c.Query("scanner") == "1"
+		compact := c.Query("compact") == "1"
 		id = strings.Clone(id)
 		return up.Upgrade(c.RequestCtx(), func(conn *ws.Conn) {
 			defer conn.Close()
@@ -129,6 +153,7 @@ func paperRoutes(app *fiber.App, s workspace.Store, key string) {
 			defer ticker.Stop()
 			var sentAttempt, lastScanner time.Time
 			var cursor workspace.ScannerCursor
+			var previous *workspace.Portfolio
 			for {
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				p, err := s.Portfolio(ctx, id)
@@ -136,7 +161,10 @@ func paperRoutes(app *fiber.App, s workspace.Store, key string) {
 				if err != nil {
 					return
 				}
-				message := fiber.Map{"type": "portfolio.snapshot", "schemaVersion": 1, "sessionId": id, "mode": p.Mode, "sequence": strconv.FormatInt(p.Sequence, 10), "payload": p}
+				message := portfolioFrame(p, previous)
+				if compact {
+					previous = &p
+				}
 				if includeMarket {
 					readCtx, stop := context.WithTimeout(context.Background(), time.Second)
 					feed, err := s.LatestFeed(readCtx)

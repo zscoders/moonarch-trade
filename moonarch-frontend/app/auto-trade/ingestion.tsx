@@ -1,6 +1,7 @@
 "use client";
 
 import { Button, Select, Field, Card, CardHeader } from "../ui/components";
+import { decimal, displayUnits } from "../ui/numbers";
 
 import { useEffect, useRef, useState } from "react";
 
@@ -67,15 +68,9 @@ const statuses: Record<string, string> = {
   RPC_ERROR: "RPC error",
 };
 
-function units(value: string, decimals: number) {
-  const digits = value.padStart(decimals + 1, "0");
-  const fraction = digits.slice(-decimals).replace(/0+$/, "");
-  return digits.slice(0, -decimals) + (fraction ? "." + fraction : "");
-}
-
 function describe(event: Observation) {
   const p = event.payload;
-  if (event.kind === "pool.snapshot") return "SOL / USDC · $" + p.priceUsd;
+  if (event.kind === "pool.snapshot") return "SOL / USDC · " + (p.priceUsd == null ? "—" : "$" + decimal.format(Number(p.priceUsd)));
   if (event.kind === "pool.transaction" && p.transaction)
     return "Finalized slot " + p.transaction.slot.toLocaleString("en-US");
   if (event.kind === "pool.discovered")
@@ -87,9 +82,9 @@ function describe(event: Observation) {
   if (p.order) {
     const buy = event.kind === "quote.buy";
     return (
-      units(p.order.inAmount, buy ? 6 : 9) +
+      displayUnits(p.order.inAmount, buy ? 6 : 9) +
       (buy ? " USDC → " : " SOL → ") +
-      units(p.order.outAmount, buy ? 9 : 6) +
+      displayUnits(p.order.outAmount, buy ? 9 : 6) +
       (buy ? " SOL" : " USDC")
     );
   }

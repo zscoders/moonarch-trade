@@ -29,6 +29,10 @@ type Decision struct {
 	Reason     string         `json:"reason"`
 }
 
+func (d Decision) InProfile() bool {
+	return d.Reason == "QUALIFIED" || d.Reason == "SCORE_BELOW_85"
+}
+
 func Fresh(at, now time.Time, ttl time.Duration) bool {
 	return !at.IsZero() && !at.After(now) && now.Sub(at) <= ttl
 }
@@ -144,6 +148,14 @@ func EntryQuotes(b, s shield.Quote, mint string, now time.Time) (string, bool) {
 }
 
 func SizedEntryQuotes(b, s shield.Quote, mint string, cost int64, now time.Time) (string, bool) {
+	return entryQuotes(b, s, mint, cost, now, 50)
+}
+
+func SimulationQuotes(b, s shield.Quote, mint string, cost int64, now time.Time) (string, bool) {
+	return entryQuotes(b, s, mint, cost, now, shield.SimulationImpactBps)
+}
+
+func entryQuotes(b, s shield.Quote, mint string, cost int64, now time.Time, impactBps float64) (string, bool) {
 	if cost <= 0 || cost > math.MaxInt64-2*Fee {
 		return "", false
 	}
@@ -157,11 +169,39 @@ func SizedEntryQuotes(b, s shield.Quote, mint string, cost int64, now time.Time)
 	}
 	n, err := strconv.ParseInt(cash, 10, 64)
 	for _, q := range []shield.Quote{b, s} {
-		if q.Order.PriceImpact == nil || math.Abs(*q.Order.PriceImpact) > 0.5 {
+		if q.Order.PriceImpact == nil || !(100*math.Abs(*q.Order.PriceImpact) <= impactBps) {
 			return "", false
 		}
 	}
 	// 150 bps of the actual order size, rounded down in atomic units.
 	maxCost := cost/200*3 + cost%200*3/200
-	return qty, err == nil && n >= cost+2*Fee-maxCost && b.Order.RequestID != s.Order.RequestID
+	return qty, err == nil && n >= cost+2*Fee-maxCost && b.Order.RequestID != s.Order.RequestID && !s.ReceivedAt.Before(b.ReceivedAt)
+}
+
+// SamplePolicy measures executable outcomes separately from model-directed buys.
+const SamplePolicy = "AR-Sample/1"
+
+func SampleReady(r shield.Report, e shield.Evidence, now time.Time) bool {
+	if !shield.SimulationScreen(r) || !InMarketCapRange(e.Pair.MarketCap) || e.Issues["dex"] != "" ||
+		!Fresh(e.DecisionAt, now, 90*time.Second) || !Fresh(e.PairAt, now, 90*time.Second) ||
+		!Fresh(e.ChainAt, now, 90*time.Second) || e.Pair.PairCreatedAt <= 0 || now.Sub(time.UnixMilli(e.Pair.PairCreatedAt)) < MinPoolAge {
+		return false
+	}
+	flow := e.Pair.Txns["m5"]
+	return flow.Buys != nil && flow.Sells != nil && *flow.Buys > 0 && *flow.Sells >= 0
+}
+
+func SampleSignal(e shield.Evidence) string {
+	if len(e.Quotes) == 2 {
+		return e.Quotes[0].Order.RequestID
+	}
+	return ""
+}
+
+func SampleProbe(r shield.Report, e shield.Evidence) bool {
+	if !SampleReady(r, e, e.DecisionAt) || len(e.Quotes) != 2 || e.Quotes[1].Parent != e.Quotes[0].Order.RequestID {
+		return false
+	}
+	_, ok := SimulationQuotes(e.Quotes[0], e.Quotes[1], r.Mint, Notional, e.DecisionAt)
+	return ok
 }

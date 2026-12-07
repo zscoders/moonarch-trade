@@ -50,7 +50,12 @@ func TestPaperUIWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := workspace.Store{DB: db}
-	if err = s.AuditPaper(ctx, true); err != nil {
+	session, err := s.Session(ctx, "PAPER")
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := workspace.Simulator{Store: s, SessionID: session.ID}
+	if err = engine.AuditPaper(ctx, true); err != nil {
 		t.Fatal(err)
 	}
 	api := httpapi.New(s, strings.TrimSpace(string(secret)))
@@ -66,12 +71,12 @@ func TestPaperUIWorkers(t *testing.T) {
 		}
 	}()
 	q := new(uiQuotes)
-	go s.RunExits(ctx, q)
-	go s.Watch(ctx)
-	go s.RunEntries(ctx, q)
+	go engine.RunExits(ctx, q)
+	go engine.Watch(ctx)
+	go engine.RunEntries(ctx, q)
 	for ctx.Err() == nil {
 		var state string
-		if err = db.QueryRowContext(ctx, "SELECT state FROM paper_engine").Scan(&state); err != nil {
+		if err = db.QueryRowContext(ctx, "SELECT state FROM paper_engine WHERE mode='PAPER'").Scan(&state); err != nil {
 			t.Fatal(err)
 		}
 		var exists bool

@@ -12,6 +12,7 @@ export async function GET(req: Request) {
     url.searchParams.set("sessionId", id);
     if (p.get("market") === "1") url.searchParams.set("market", "1");
     if (p.get("scanner") === "1") url.searchParams.set("scanner", "1");
+    if (p.get("compact") === "1") url.searchParams.set("compact", "1");
     const socket = new WebSocket(url, ["moonarch.v1", "auth." + key]);
     let ended = false;
     const encoder = new TextEncoder();

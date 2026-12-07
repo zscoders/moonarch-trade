@@ -35,16 +35,17 @@ func Migrate(ctx context.Context, db *sql.DB) error {
 }
 
 type Session struct {
-	ID             string    `json:"sessionId"`
-	Mode           string    `json:"mode"`
-	Status         string    `json:"status"`
-	CreatedAt      time.Time `json:"createdAt"`
-	Active         *string   `json:"activeUsd"`
-	Reserve        *string   `json:"reserveUsd"`
-	Fees           *string   `json:"feeReserveUsd"`
-	EntryAllowed   bool      `json:"entryAllowed"`
-	ExitAllowed    bool      `json:"exitAllowed"`
-	SigningAllowed bool      `json:"signingAllowed"`
+	ID              string    `json:"sessionId"`
+	Mode            string    `json:"mode"`
+	Status          string    `json:"status"`
+	CreatedAt       time.Time `json:"createdAt"`
+	Active          *string   `json:"activeUsd"`
+	Reserve         *string   `json:"reserveUsd"`
+	Fees            *string   `json:"feeReserveUsd"`
+	EntryAllowed    bool      `json:"entryAllowed"`
+	ExitAllowed     bool      `json:"exitAllowed"`
+	AutoCompounding bool      `json:"autoCompounding"`
+	SigningAllowed  bool      `json:"signingAllowed"`
 }
 
 type PricePoint struct {
@@ -67,12 +68,10 @@ func (s Store) Session(ctx context.Context, mode string) (Session, error) {
 	err := s.DB.QueryRowContext(ctx, `SELECT id, mode, created_at, active_usd::text, reserve_usd::text, fees_usd::text
 		FROM workspace_sessions WHERE mode = $1`, mode).Scan(&result.ID, &result.Mode, &result.CreatedAt, &result.Active, &result.Reserve, &result.Fees)
 	result.Status = "STANDBY"
-	if err == nil && mode == "PAPER" {
+	if err == nil {
+		result.AutoCompounding = true
 		err = s.DB.QueryRowContext(ctx, `SELECT state,state='RUNNING' AND fault='' AND exit_heartbeat>now()-interval '12 seconds' AND last_audit>now()-interval '12 seconds'
-  AND cap.next_entry>0 AND cap.equity IS NOT NULL,fault<>'LEDGER_MISMATCH' AND recovered_at IS NOT NULL FROM paper_engine JOIN paper_capacity cap USING(session_id)`).Scan(&result.Status, &result.EntryAllowed, &result.ExitAllowed)
-	}
-	if mode == "SHADOW" {
-		result.Status = "OBSERVING"
+  AND cap.next_entry>0 AND cap.equity IS NOT NULL,fault<>'LEDGER_MISMATCH' AND recovered_at IS NOT NULL FROM paper_engine JOIN paper_capacity cap USING(session_id) WHERE session_id=$1`, result.ID).Scan(&result.Status, &result.EntryAllowed, &result.ExitAllowed)
 	}
 	return result, err
 }

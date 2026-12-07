@@ -9,7 +9,7 @@ from pathlib import Path
 import psycopg
 from psycopg.types.json import Jsonb
 from experiment import evaluate
-from models import predictions
+from models import PEER_WINDOW, predictions
 from replay import FEATURES, seconds
 
 ROOT = Path(__file__).resolve().parent
@@ -58,22 +58,25 @@ def train(db, args):
     return run_id
 
 
-def score_run(db, run_id, artifact, rows):
-    if artifact.get("inferenceFrom"):
-        rows = [r for r in rows if seconds(r["at"]) >= artifact["inferenceFrom"]]
-    if not rows:
-        return
+def score_run(db, run_id, artifact, rows, target_ids):
     out = predictions(artifact,rows) if artifact else []
     for i,r in enumerate(rows):
-        prediction = out[i] if out else {"action":"BLOCK" if r["shield"]!="PASS" else "WAIT","reason":"AR_SHIELD_BLOCK" if r["shield"]!="PASS" else "NO_FITTED_MODEL"}
+        if r["id"] not in target_ids or seconds(r["at"]) < artifact.get("inferenceFrom", 0):
+            continue
+        if out:
+            prediction = out[i]
+        elif r.get("verified", False) and (r["shield"] == "PASS" or r.get("simulationEligible")):
+            prediction = {"action": "WAIT", "reason": "NO_FITTED_MODEL"}
+        else:
+            prediction = {"action": "BLOCK", "reason": "AR_SHIELD_BLOCK"}
         db.execute("""INSERT INTO research_predictions(run_id,screen_id,prediction)
                     VALUES(%s,%s,%s) ON CONFLICT DO NOTHING""",
                    (run_id,r["id"],Jsonb(dict(**prediction,at=r["at"],symbol=r["symbol"],mint=r["mint"]))))
 
 
 def infer_rows(db, rows):
-    by_id = {row["id"]: row for row in rows}
-    if not by_id:
+    targets = [row["id"] for row in rows[-16:]]
+    if not targets:
         return
     # Research displays the newest artifact. Paper needs the artifact that was
     # available when each screen was observed, including across a retrain.
@@ -89,13 +92,13 @@ def infer_rows(db, rows):
           GROUP BY run_id
         )
         SELECT r.id,r.artifact,p.screens FROM pending p JOIN research_runs r ON r.id=p.run_id""",
-        (list(by_id),)).fetchall()
+        (targets,)).fetchall()
     for run_id, artifact, screens in runs:
-        score_run(db, run_id, artifact, [by_id[screen] for screen in screens])
+        score_run(db, run_id, artifact, rows, set(screens))
 
 
 def infer(db):
-    _, rows = export(["-latest"])
+    _, rows = export(["-inference-window", str(16 + PEER_WINDOW)])
     infer_rows(db, rows)
 
 

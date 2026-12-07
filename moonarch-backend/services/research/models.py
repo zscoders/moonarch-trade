@@ -16,6 +16,23 @@ def available(rows, key, before):
     return [r for r in rows if r[key] is not None and r[end]+EMBARGO < before]
 
 
+PROBE_LIMITS = {"maxImpactBps": 100, "roundTripCostBps": 150}
+PEER_WINDOW = 64
+
+
+def comparable_probe(row):
+    features = row["features"]
+    return (row["verified"] and bool(row["quantity"])
+            and all(np.isfinite(features.get(k, np.nan)) and features[k] <= limit
+                    for k, limit in PROBE_LIMITS.items())
+            and features["maxImpactBps"] >= 0)
+
+
+def inside(features, bounds):
+    return bool(bounds) and all(features.get(k) is not None and lo <= features[k] <= hi
+                                for k, (lo, hi) in bounds.items())
+
+
 def fit(train_rows, cal_rows, cal_start, test_start):
     support = [r for r in available(train_rows, "net", cal_start) if r["entryGate"]]
     xs = matrix(support)
@@ -68,6 +85,25 @@ def fit(train_rows, cal_rows, cal_start, test_start):
             isotonic = IsotonicRegression(out_of_bounds="clip").fit(raw,[r[target] for r in cal])
             head.update(state="CALIBRATED", knots=isotonic.X_thresholds_.tolist(),
                         levels=isotonic.y_thresholds_.tolist())
+    # Fit a virtual-trial reference on observed low-friction probes. They can
+    # inform the model even when their original screen barred an actual entry.
+    support = [r for r in available(train_rows, "net", cal_start) if comparable_probe(r)]
+    if len(support) >= 20 and len({r["mint"] for r in support}) >= 3:
+        bounds = {k: [min(r["features"][k] for r in support), max(r["features"][k] for r in support)]
+                  for k in PROBE_LIMITS}
+        reference = [r for r in cal_rows if r["start"] < test_start and comparable_probe(r)
+                     and inside(r["features"], bounds)]
+        if len(reference) >= 8:
+            # Estimate the median net outcome in this execution-cost regime.
+            # The general exit head also sees high-friction, often stopped probes.
+            trial_params = dict(params, objective="regression_l1", num_leaves=4,
+                                min_data_in_leaf=max(5, len(support)//12))
+            booster = lgb.train(trial_params, lgb.Dataset(matrix(support),
+                                label=[r["net"]/1e6 for r in support]), num_boost_round=24)
+            scores = booster.predict(matrix(reference), num_threads=1)
+            if np.ptp(scores) > 0:
+                model["paperTrial"] = dict(probes=len(support), reference=len(reference), bounds=bounds, peerWindow=PEER_WINDOW,
+                                           medianScore=float(np.median(scores)), model=booster.model_to_string())
     return model
 
 
@@ -79,11 +115,18 @@ def raw_prob(name, head, x):
     return lgb.Booster(model_str=head["model"]).predict(x, num_threads=1)
 
 
-def predictions(model, rows):
+def predictions(model, rows, context=()):
     if not rows:
         return []
+    context = list(context[-PEER_WINDOW:])
+    rows = context + rows
     x = matrix(rows)
     result = [dict(risk=None, alpha=None, mean=None, p10=None, p50=None) for _ in rows]
+    trial = model.get("paperTrial", {})
+    if trial.get("model"):
+        scores = lgb.Booster(model_str=trial["model"]).predict(x, num_threads=1)
+        for out, score in zip(result, scores):
+            out.update(trialMedianNet=float(score), trialCutoff=trial["medianScore"])
     for name, head in model["heads"].items():
         if name == "exit" and head.get("models"):
             for key, data in head["models"].items():
@@ -100,20 +143,41 @@ def predictions(model, rows):
             for out in result:
                 out[name] = head["prior"]
     calibrated = all(model["heads"][k]["state"] == "CALIBRATED" for k in ("alpha","risk"))
-    for r, p in zip(rows,result):
-        if not r["verified"] or r["shield"] != "PASS":
+    for index, (r, p) in enumerate(zip(rows,result)):
+        if not r["verified"] or (r["shield"] != "PASS" and not r.get("simulationEligible")):
             reason = "AR_SHIELD_BLOCK"
         elif not r["entryGate"]:
             reason = "ENTRY_GATE"
         elif not calibrated or p["mean"] is None:
             reason = "CALIBRATION_INCOMPLETE"
-        elif not model["coverage"] or any(
-                r["features"].get(k) is None or not lo <= r["features"][k] <= hi
-                for k,(lo,hi) in model["coverage"].items()):
-            reason = "OUTSIDE_TRAINING_SUPPORT"
-        elif p["risk"] > .01 or p["alpha"] < .75 or p["mean"] < .01 or p["p10"] < -.02:
-            reason = "RISK_OR_EDGE"
         else:
-            reason = "QUALIFIED"
-        p.update(action="BLOCK" if reason=="AR_SHIELD_BLOCK" else "BUY" if reason=="QUALIFIED" else "WAIT", reason=reason)
-    return result
+            strict = inside(r["features"], model["coverage"])
+            in_trial = inside(r["features"], trial.get("bounds"))
+            trial_buy = False
+            if in_trial and p["risk"] <= .01:
+                if "trialMedianNet" in p:
+                    # Compare with other executable mints the model had seen by
+                    # this screen. Repeated screens of one mint get one vote.
+                    window = trial.get("peerWindow", 0)
+                    peers = {}
+                    for j in range(max(0, index-window), index):
+                        prior, score = rows[j], result[j]
+                        if (prior["mint"] != r["mint"] and prior["entryGate"] and prior["verified"]
+                                and (prior["shield"] == "PASS" or prior.get("simulationEligible"))
+                                and score["risk"] <= .01 and inside(prior["features"], trial["bounds"])):
+                            peers[prior["mint"]] = score["trialMedianNet"]
+                    p["trialPeerMints"] = len(peers)
+                    if len(peers) >= 3:
+                        p["trialCutoff"] = float(np.median(list(peers.values())))
+                    trial_buy = p["trialMedianNet"] >= p["trialCutoff"]
+                else:
+                    # Reproduce the first virtual-trial artifact on its own screens.
+                    trial_buy = p["mean"] >= trial["medianScore"] and p["p50"] >= -.015
+            if strict and p["risk"] <= .01 and p["alpha"] >= .75 and p["mean"] >= .01 and p["p10"] >= -.02:
+                reason = "QUALIFIED"
+            elif trial_buy:
+                reason = "PAPER_MODEL_TRIAL"
+            else:
+                reason = "RISK_OR_EDGE" if strict or in_trial else "OUTSIDE_TRAINING_SUPPORT"
+        p.update(action="BLOCK" if reason=="AR_SHIELD_BLOCK" else "BUY" if reason in ("QUALIFIED","PAPER_MODEL_TRIAL") else "WAIT", reason=reason)
+    return result[len(context):]

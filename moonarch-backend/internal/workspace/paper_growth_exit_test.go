@@ -81,7 +81,7 @@ func seedGrowthExit(t *testing.T, ctx context.Context, s Store, symbol string, n
 		t.Fatal(err)
 	}
 	if err = s.DB.QueryRowContext(ctx, `INSERT INTO paper_positions(session_id,screen_id,discovery,mint,symbol,state,quantity,entry_quote,entry_probe,entry_notional,exit_profile)
-	SELECT session_id,$1,$2,$3,$4,'BUY_PENDING',$5,$6,$7,$8,$9 FROM paper_engine RETURNING id`, screen, discovery, mint, symbol, buy.Order.OtherAmountThreshold, encode(buy), encode(reverse), notional, exitGrowthProfile).Scan(&id); err != nil {
+	SELECT session_id,$1,$2,$3,$4,'BUY_PENDING',$5,$6,$7,$8,$9 FROM paper_engine WHERE mode='PAPER' RETURNING id`, screen, discovery, mint, symbol, buy.Order.OtherAmountThreshold, encode(buy), encode(reverse), notional, exitGrowthProfile).Scan(&id); err != nil {
 		t.Fatal(err)
 	}
 	return id, mint
@@ -95,7 +95,7 @@ func TestGrowthExitPeakAndFullReceiptRecovery(t *testing.T) {
 	id, _ := seedGrowthExit(t, ctx, s, "Growth", cost)
 	step := func(q Quoter) {
 		t.Helper()
-		if err := s.exitTick(ctx, q); err != nil {
+		if err := paperSimulator(t, s).exitTick(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -161,7 +161,7 @@ func TestGrowthExitSlowQuoteDoesNotBlockOtherReceipts(t *testing.T) {
 			slow = mint
 		}
 	}
-	if err := s.exitTick(ctx, CycleQuote{}); err != nil {
+	if err := paperSimulator(t, s).exitTick(ctx, CycleQuote{}); err != nil {
 		t.Fatal(err)
 	}
 	started := make(chan struct{})
@@ -179,7 +179,7 @@ func TestGrowthExitSlowQuoteDoesNotBlockOtherReceipts(t *testing.T) {
 		return (CycleQuote{sellMinimum: strconv.FormatInt(cost+2*paper.Fee+growthTarget, 10)}).PaperQuote(ctx, in, out, amount)
 	})
 	workerCtx, cancel := context.WithCancel(ctx)
-	go func() { defer close(done); s.runExitWorker(workerCtx, probe) }()
+	go func() { defer close(done); paperSimulator(t, s).runExitWorker(workerCtx, probe) }()
 	defer func() { cancel(); close(release); <-done }()
 	select {
 	case <-started:
@@ -214,7 +214,7 @@ func TestGrowthExitMissingMomentumAndRouteRecovery(t *testing.T) {
 	id, _ := seedGrowthExit(t, ctx, s, "Gap", cost)
 	step := func(q Quoter) {
 		t.Helper()
-		if err := s.exitTick(ctx, q); err != nil {
+		if err := paperSimulator(t, s).exitTick(ctx, q); err != nil {
 			t.Fatal(err)
 		}
 	}

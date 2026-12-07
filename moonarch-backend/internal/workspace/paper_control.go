@@ -21,7 +21,7 @@ type PaperCommand struct {
 }
 
 func (s Store) Command(ctx context.Context, c PaperCommand) error {
-	return s.paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
+	return (Simulator{s, c.Session}).paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
 		if c.Session != e.ID || (c.Action != "set-strategy" && c.Strategy != "") {
 			return ErrConflict
 		}
@@ -57,7 +57,7 @@ func (s Store) Command(ctx context.Context, c PaperCommand) error {
 			next, strategy := e.State, e.Strategy
 			switch c.Action {
 			case "set-strategy":
-				if c.Strategy != paper.Policy && c.Strategy != paper.CandidatePolicy {
+				if c.Strategy != paper.Policy && c.Strategy != paper.CandidatePolicy && c.Strategy != paper.SamplePolicy {
 					return ErrConflict
 				}
 				strategy = c.Strategy
@@ -65,7 +65,7 @@ func (s Store) Command(ctx context.Context, c PaperCommand) error {
 				if e.Fault != "" || !e.Heartbeat.Valid || time.Since(e.Heartbeat.Time) > 12*time.Second {
 					return ErrConflict
 				}
-				if reason, err := capitalGate(ctx, tx); err != nil {
+				if reason, err := capitalGate(ctx, tx, e.ID); err != nil {
 					return err
 				} else if reason != "" {
 					return ErrConflict

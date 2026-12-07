@@ -1,4 +1,6 @@
 const paths = {
+  copy: "M8 8h12v13H8z M16 5V3H4v14h2",
+  check: "M4 12l5 5L20 6",
   overview: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
   engine: "M2 12h4l3-8 5 16 3-8h5",
   radar: "M12 3a9 9 0 1 0 9 9 M12 7a5 5 0 1 0 5 5 M12 12l8-8",
@@ -19,6 +21,7 @@ const paths = {
   exposure: "M12 3v9h9a9 9 0 1 1-9-9z M16 3.8a9 9 0 0 1 4.2 4.2H16z",
   lock: "M5 10h14v11H5z M8 10V7a4 4 0 1 1 8 0v3 M12 14v3",
   menu: "M3 6h18 M3 12h18 M3 18h18",
+  sidebar: "M3 4h18v16H3z M9 4v16 M16 9l-3 3 3 3",
   close: "M5 5l14 14 M19 5L5 19",
   arrow: "M4 12h15 M14 6l6 6-6 6",
   chevron: "M9 5l7 7-7 7",

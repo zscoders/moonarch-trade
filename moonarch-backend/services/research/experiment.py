@@ -2,7 +2,7 @@
 from collections import Counter
 from math import floor
 from replay import dataset, seconds, stamp, simulate, HOLD, TICK
-from models import fit, predictions
+from models import PEER_WINDOW, fit, predictions
 
 
 def diagnostics(rows, pred, model):
@@ -30,7 +30,7 @@ def head_summary(model):
 
 
 def compare(rows, pred):
-    return {name:simulate(rows,acts) for name,acts in {
+    return {name:simulate(rows,acts,loss_cooldown=900 if name=="AR-S2" else None) for name,acts in {
         "AR-S1":[r["s1"] for r in rows],
         "AR-S2":[p["action"]=="BUY" for p in pred],
         "Momentum":[r["features"].get("momentum_m5", 0)>0 for r in rows],
@@ -38,8 +38,17 @@ def compare(rows, pred):
     }.items()}
 
 
+def model_decisions(rows, pred):
+    buys = [r for r, p in zip(rows, pred, strict=True) if p["action"] == "BUY"]
+    net = [r["net"] for r in buys if r["net"] is not None]
+    return dict(buy=len(buys), resolved=len(net), censored=len(buys)-len(net),
+                meanNet=sum(net)/len(net)/1e6 if net else None,
+                reasons=dict(Counter(p["reason"] for r,p in zip(rows,pred) if r["entryGate"])))
+
+
 def entry_coverage(rows, cutoff):
-    eligible = [r for r in rows if r["verified"] and r["shield"] == "PASS" and r["entryGate"]]
+    eligible = [r for r in rows if r["verified"] and r["entryGate"]
+                and (r["shield"] == "PASS" or r.get("simulationEligible"))]
     complete = 0
     for row in eligible:
         path = row["path"]
@@ -93,13 +102,15 @@ def evaluate(records):
                 if r["risk_end"] is not None and r["risk_end"] >= right:
                     r.update(risk=None, risk_end=None)
         model = fit(train,cal,cal_start,left)
-        pred = predictions(model,test)
+        prior = [r for r in rows if r["start"] < left]
+        pred = predictions(model, test, context=prior[-PEER_WINDOW:])
         scores = diagnostics(test,pred,model)
         eligible, full_exit = entry_coverage(test, latest if i == 2 else right)
         record = dict(name="Holdout" if i==2 else f"Fold {i+1}", start=stamp(left), end=stamp(right),
                       fitBefore=stamp(cal_start), test=len(test), eligible=eligible, eligibleFullExits=full_exit,
                       labeled=sum(r["alpha"] is not None for r in test),
-                      heads=head_summary(model), metrics=compare(test,pred), validation=scores)
+                      heads=head_summary(model), metrics=compare(test,pred), validation=scores,
+                      modelDecisions=model_decisions(test,pred))
         report["folds"].append(record)
         if i==2:
             last_model = model

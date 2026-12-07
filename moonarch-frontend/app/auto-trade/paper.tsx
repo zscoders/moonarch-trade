@@ -1,6 +1,8 @@
 "use client";
 
 import type { ScannerReading } from "./screener";
+import { CopyContract } from "../ui/copy-contract";
+import { displayUnits, marketCap, usdc } from "../ui/numbers";
 import { Button, Card, CardHeader, Badge, Empty } from "../ui/components";
 import { useEffect, useState, useRef } from "react";
 import {
@@ -12,11 +14,16 @@ import {
 export const paperStrategies = [
   "AR-S1/micro-1",
   "AR-S2/micro-candidate-1",
+  "AR-Sample/1",
 ] as const;
 export type PaperStrategy = (typeof paperStrategies)[number];
 export const strategyName = (policy: string) => policy.split("/")[0];
 
+type CapObservation = { usd: number; at: string };
 export type Position = {
+  entryMarket?: CapObservation;
+  exitMarket?: CapObservation;
+  lastQuote?: { value: string; at: string; market?: CapObservation };
   policy?: PaperStrategy;
   researchRun?: string | null;
   id: string;
@@ -65,7 +72,8 @@ export type Desk = {
   realized: string | null;
   fees: string | null;
   growth?: {
-    modelSupport?: { hasModel: boolean; eligible: number; hasBounds: boolean };
+    modelSupport?: { hasModel: boolean; eligible: number; hasBounds: boolean; trialProbes?: number };
+    modelPerformance?: { open: number; closed: number; wins: number; net: string };
     settledEquity: string;
     nextEntry: string;
     profitTargetMin: string;
@@ -103,13 +111,20 @@ export type Desk = {
   auditAt: string | null;
   fault: string;
 };
+const quoteClock = new Intl.DateTimeFormat("en-GB", { timeStyle: "medium", timeZone: "Asia/Jakarta" });
+const quoteTime = (at: string) => quoteClock.format(Date.parse(at)) + " WIB";
+export const navAmount = (price: string) => "$" + usdc.format(Number(price));
 export const amount = (s: string | null | undefined) =>
-  s == null
-    ? "—"
-    : (Number(s) / 1e6).toLocaleString("en-US", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 6,
-      });
+  s == null ? "—" : displayUnits(s, 6, usdc);
+
+function TradeValue({ label, units, market }: { label: string; units?: string | null; market?: CapObservation }) {
+  return <td className="trade-value" data-label={label}>
+    <span className="trade-amount">{units == null ? "—" : amount(units) + " USDC"}</span>{" "}
+    <span className="trade-mcap" title="Market capitalization in USD">
+      / {market ? marketCap.format(market.usd) : "—"} MCap
+    </span>
+  </td>;
+}
 
 export function portfolioValuationAt(positions: Position[], now: number) {
   let latest: string | null = null;
@@ -130,7 +145,9 @@ export function useDesk(
 ) {
   const [scanner, setScanner] = useState<ScannerReading | null>(null);
   const [market, setMarket] = useState<MarketFeed | null>(null);
-  const [desk, set] = useState<Desk | null>(null);
+  const [portfolio, set] = useState<{
+    desk: Desk; valuations: PricePoint[]; lastEquity?: PricePoint;
+  } | null>(null);
   const [connection, state] = useState("Connecting");
   const [notice, message] = useState("");
   const [busy, lock] = useState(false);
@@ -148,6 +165,8 @@ export function useDesk(
     if (includeScanner) params.set("scanner", "1");
     if (includeMarket) params.set("market", "1");
     let valuations: PricePoint[] = [];
+    let lastEquity: PricePoint | undefined;
+    let lastQuotes = new Map<string, NonNullable<Position["lastQuote"]>>();
     let observations: PricePoint[] = [];
     let lastFrame = 0;
     function accept(p: Desk) {
@@ -161,23 +180,36 @@ export function useDesk(
       ) {
         latestSequence = seq;
         latestAt = at;
-        if (includeMarket && p.rows.some((position) => position.state !== "BUY_PENDING")) {
-          const valuedAt = portfolioValuationAt(p.rows, at);
-          if (p.equity != null && valuedAt) {
-            valuations = appendObservation(
-              valuations,
-              valuedAt,
-              String(Number(p.equity) / 1e6),
-            );
-          } else if (valuations.at(-1)?.price !== null) {
+        const holding = p.rows.some(row => row.state !== "BUY_PENDING");
+        const valuedAt = holding ? portfolioValuationAt(p.rows, at) : p.asOf;
+        if (p.equity != null && valuedAt) {
+          lastEquity = { at: valuedAt, price: String(Number(p.equity) / 1e6) };
+          const previous = valuations.at(-1);
+          if (includeMarket && (holding || previous?.price !== lastEquity.price ||
+            at - Date.parse(previous.at) >= 15000))
+            valuations = appendObservation(valuations, valuedAt, lastEquity.price);
+        } else {
+          const archived = p.history.findLast(point => point.price != null);
+          if (archived && (!lastEquity || Date.parse(archived.at) > Date.parse(lastEquity.at)))
+            lastEquity = archived;
+          const missingQuote = p.rows.some(row => row.state !== "BUY_PENDING" &&
+            (!row.valuedAt || row.value == null || row.state === "STRANDED" || at - Date.parse(row.valuedAt) > 15000));
+          if (includeMarket && missingQuote && valuations.at(-1)?.price !== null)
             valuations = appendObservation(valuations, p.asOf, null);
-          }
         }
-        set(
-          valuations.length
-            ? { ...p, history: [...p.history, ...valuations] }
-            : p,
-        );
+        // Keep display quotes separate from the executable fields on the wire.
+        const nextQuotes = new Map<string, NonNullable<Position["lastQuote"]>>();
+        const rows = p.rows.map(row => {
+          const key = row.id + "/" + row.quantity;
+          const quote = row.value != null && row.valuedAt
+            ? { value: row.value, at: row.valuedAt, market: row.exitMarket }
+            : lastQuotes.get(key);
+          if (!quote) return row;
+          nextQuotes.set(key, quote);
+          return { ...row, lastQuote: quote };
+        });
+        lastQuotes = nextQuotes;
+        set({ desk: { ...p, rows }, valuations, lastEquity });
       }
     }
     let stream: EventSource;
@@ -185,7 +217,8 @@ export function useDesk(
     let streaming = false;
     function connect() {
       if (!active) return;
-      stream = new EventSource("/api/paper/stream?" + params);
+      let previous: Desk | null = null;
+      stream = new EventSource("/api/paper/stream?" + params + "&compact=1");
       stream.onmessage = (e) => {
         if (!active) return;
         try {
@@ -195,7 +228,20 @@ export function useDesk(
             frame.payload.mode !== mode
           )
             return;
-          accept(frame.payload);
+          const payload = frame.payload;
+          if (frame.type === "portfolio.update") {
+            if (!previous || payload.sequence !== previous.sequence) {
+              reconnect();
+              return;
+            }
+            payload.history ??= previous.history;
+            payload.rows ??= previous.rows;
+            payload.recent ??= previous.recent;
+            payload.ledger ??= previous.ledger;
+            payload.decisions ??= previous.decisions;
+          }
+          previous = payload;
+          accept(payload);
           if (includeScanner && frame.scanner) setScanner({ data: frame.scanner, receivedAt: Date.now() });
           if (includeMarket && frame.market?.lastAttempt) {
             const feed: MarketFeed = frame.market;
@@ -253,13 +299,14 @@ export function useDesk(
       abort.abort();
     };
   }, [id, mode, includeMarket, includeScanner]);
+  const desk = portfolio?.desk;
   const data = desk?.sessionId === id && desk?.mode === mode ? desk : null;
   async function command(
     action: string,
     pos?: Position,
     strategy?: PaperStrategy,
   ) {
-    if (!data || mode !== "PAPER" || busy) return;
+    if (!data || busy) return;
     const version = pos?.version ?? data.version;
     const intent = [id, action, version, pos?.id, strategy].join("/");
     if (request.current.intent !== intent)
@@ -289,8 +336,8 @@ export function useDesk(
       if (current.current === id) {
         message(
           strategy
-            ? `Paper strategy set to ${strategyName(strategy)}.`
-            : "Paper command accepted.",
+            ? `Simulation strategy set to ${strategyName(strategy)}.`
+            : "Simulation command accepted.",
         );
         request.current = { intent: "", key: "" };
       }
@@ -301,7 +348,7 @@ export function useDesk(
       if (current.current === id) lock(false);
     }
   }
-  return { data, market, scanner, connection, command, notice, busy };
+  return { data, valuations: data ? portfolio?.valuations : undefined, lastEquity: data ? portfolio?.lastEquity : undefined, market, scanner, connection, command, notice, busy };
 }
 export function Trades({
   clock,
@@ -350,7 +397,7 @@ export function Trades({
   if (!rows) return <Empty>Loading session positions…</Empty>;
   const now = clock;
   const columns = closed
-    ? ["Token", "Exit reason", "Net realized P&L", "State", "Detail"]
+    ? ["Token", "Entry value", "Exit value", "Exit reason", "Net realized P&L", "State", "Detail"]
     : [
         "Token / strategy",
         "Entry value",
@@ -362,12 +409,13 @@ export function Trades({
         "Detail",
       ];
   const selected = rows.find((p) => p.id === inspected);
+  const updatedAt = selected?.lastQuote?.at ?? selected?.valuedAt;
+  const exitMarket = selected?.lastQuote?.market ?? selected?.exitMarket;
   let emptyMessage = "No active trades in this session.";
   if (closed) {
     emptyMessage = "No reconciled exits in this session.";
-  } else if (desk?.mode === "SHADOW") {
-    emptyMessage = "Live Market observes prices and screening decisions. Switch to Paper for simulated trades.";
-  } else if (desk?.state === "RUNNING" && screeningCounts?.candidates === 0) {
+
+  } else if (desk?.strategy === paperStrategies[0] && desk.state === "RUNNING" && screeningCounts?.candidates === 0) {
     const { rejected, scanning } = screeningCounts;
     emptyMessage = rejected
       ? `Waiting for a pool to pass AR-Shield. Open Rejected to inspect the checks for ${rejected} screened ${rejected === 1 ? "pool" : "pools"}.`
@@ -379,7 +427,8 @@ export function Trades({
       p.value != null &&
       p.valuedAt != null &&
       now - Date.parse(p.valuedAt) <= 2000;
-    const proceeds = fresh && p.value ? BigInt(p.value) - BigInt(1000) : null;
+    const quoted = closed ? p.value : p.lastQuote?.value;
+    const proceeds = quoted == null ? null : BigInt(quoted) - BigInt(1000);
     const net = closed
       ? p.realized == null
         ? null
@@ -394,7 +443,7 @@ export function Trades({
   }
   return (
     <div>
-      <div className="tablewrap">
+      <div className="tablewrap trade-list">
         <table className="lifecycle-table">
           <thead>
             <tr>
@@ -422,27 +471,21 @@ export function Trades({
                     <div className="tiny">
                       {strategyName(p.policy ?? paperStrategies[0])} · Solana
                     </div>
+                    <CopyContract mint={p.mint} symbol={p.symbol} />
                   </td>
-                  {closed ? (
-                    <td>{p.reason.replaceAll("_", " ")}</td>
-                  ) : (
-                    <>
-                      <td>
-                        {amount(p.entryNotional ?? "1000000")} USDC
-                      </td>
-                      <td>{amount(proceeds?.toString())}</td>
-                    </>
-                  )}
-                  <td className={net === null ? "" : net < 0 ? "red" : "green"}>
+                  <TradeValue label="Entry value" units={p.entryNotional ?? "1000000"} market={p.entryMarket} />
+                  <TradeValue label="Exit value" units={proceeds?.toString()} market={closed ? p.exitMarket : p.lastQuote?.market} />
+                  {closed && <td data-label="Exit reason">{p.reason.replaceAll("_", " ")}</td>}
+                  <td data-label={closed ? "Net realized P&L" : "Net P&L"} className={net === null ? "" : net < 0 ? "red" : "green"}>
                     {signed(net)}
                   </td>
                   {!closed && (
                     <>
-                      <td>{p.exitProfile === "paper-growth/1" ? "$5–$10 net / −2%" : "+3% / −2%"}</td>
-                      <td>{age}</td>
+                      <td data-label="TP / SL">{p.exitProfile === "paper-growth/1" ? "$5–$10 net / −2%" : "+3% / −2%"}</td>
+                      <td data-label="Hold">{age}</td>
                     </>
                   )}
-                  <td>
+                  <td data-label="State">
                     <Badge
                       tone={
                         p.state === "STRANDED"
@@ -455,7 +498,7 @@ export function Trades({
                       {p.state}
                     </Badge>
                   </td>
-                  <td>
+                  <td className="trade-inspect">
                     <Button
                       variant="quiet"
                       aria-expanded={p.id === inspected}
@@ -474,6 +517,11 @@ export function Trades({
       {!rows.length && <Empty>{emptyMessage}</Empty>}
       {selected && (
         <div className="trade-detail paper-position">
+          <CardHeader title={(selected.symbol || "Position #" + selected.id) + " details"}>
+            <small className="tiny position-update">
+              {updatedAt ? <>Quote updated <time dateTime={updatedAt}>{quoteTime(updatedAt)}</time></> : "Awaiting first quote"}
+            </small>
+          </CardHeader>
           <dl className="kv">
             <dt>Position / screen</dt>
             <dd>
@@ -486,6 +534,14 @@ export function Trades({
             <dd>{selected.quantity} raw units</dd>
             <dt>Entry / modeled fee per fill</dt>
             <dd>{amount(selected.entryNotional ?? "1000000")} USDC / 0.001 USDC</dd>
+            {selected.entryMarket && <>
+              <dt>Entry market cap</dt>
+              <dd>{marketCap.format(selected.entryMarket.usd)} · {quoteTime(selected.entryMarket.at)}</dd>
+            </>}
+            {exitMarket && <>
+              <dt>Exit market cap</dt>
+              <dd>{marketCap.format(exitMarket.usd)} · {quoteTime(exitMarket.at)}</dd>
+            </>}
             <dt>Exit profile</dt>
             <dd>{selected.exitProfile ?? "micro/1"}</dd>
             <dt>TP / SL / hold limit</dt>
@@ -513,12 +569,6 @@ export function Trades({
                     ? "Fresh"
                     : "Awaiting fresh quote")}
             </dd>
-            <dt>Last valuation</dt>
-            <dd>
-              {selected.valuedAt
-                ? new Date(selected.valuedAt).toLocaleTimeString()
-                : "—"}
-            </dd>
             <dt>Buy / sell quote IDs</dt>
             <dd>
               {selected.buyQuote} / {selected.sellQuote ?? "—"}
@@ -536,7 +586,7 @@ export function Trades({
             !selected.reason &&
             ["OPEN", "STRANDED"].includes(selected.state) && (
               <Button onClick={() => command("exit", selected)}>
-                Full paper exit
+                Full simulated exit
               </Button>
             )}
         </div>
@@ -569,9 +619,7 @@ export function EngineHealth({
         <dt>Exit worker</dt>
         <dd>
           {!desk?.heartbeat
-            ? desk?.mode === "SHADOW"
-              ? "Observation only"
-              : "Awaiting heartbeat"
+            ? "Awaiting heartbeat"
             : clock - Date.parse(desk.heartbeat) > 12000
               ? "Overdue"
               : "Healthy"}
@@ -614,7 +662,7 @@ export function AiUsage({ desk }: { desk: Desk | null }) {
             ? `$${desk.budget.dailyUsd} / $${desk.budget.monthlyUsd}`
             : "—"}
         </dd>
-        <dt>Local Paper decisions</dt>
+        <dt>Session decisions</dt>
         <dd>{desk?.localDecisions ?? "—"}</dd>
       </dl>
     </Card>
@@ -622,10 +670,10 @@ export function AiUsage({ desk }: { desk: Desk | null }) {
 }
 
 export function PaperLedger({ desk }: { desk: Desk | null }) {
-  if (desk?.mode !== "PAPER") return null;
+  if (!desk) return null;
   return (
     <Card className="stack" id="paper-ledger">
-      <CardHeader title="Paper ledger" />
+      <CardHeader title={desk.mode === "PAPER" ? "Paper ledger" : "Live Market simulation ledger"} />
       {desk.ledger.length ? (
         <div className="tablewrap">
           <table>
@@ -662,7 +710,7 @@ export function PaperLedger({ desk }: { desk: Desk | null }) {
           </table>
         </div>
       ) : (
-        <Empty>Awaiting the first paper fill.</Empty>
+        <Empty>Awaiting the first simulated fill.</Empty>
       )}
     </Card>
   );

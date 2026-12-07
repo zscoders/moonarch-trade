@@ -66,7 +66,7 @@ def sample(api):
         for name in ("heartbeat", "auditAt"):
             stamp = datetime.fromisoformat(p[name].replace("Z", "+00:00")).timestamp()
             require(-2 <= time.time() - stamp <= 12, "stale " + name)
-        require(s["state"] == "OBSERVING" and s["cash"] is None and not s["ledger"], "Shadow effects")
+        require(s["cash"] is not None and s["sessionId"] == shadow and not s["fault"], "Shadow simulation unavailable")
         require(p["state"] == "RUNNING" and not p["fault"], "Paper paused or faulted")
         require(health["marketWorker"] == "POLLING" and health["feedStatus"] == "CURRENT", "market feed degraded")
         row["ok"] = True

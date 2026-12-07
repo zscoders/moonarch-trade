@@ -15,7 +15,7 @@ Use the moonarch.trade wordmark with the Hyperzen terminal palette. Onest is pri
 | `loss` | `#F27582` | Negative P&L and falling candles |
 | `warning` | `#E9B65B` | Warnings and stale data |
 
-Desktop sidebar 220px, header 56px, compact layout, 10px panel gaps, 12px × 14px desktop panel padding, 7px × 8px table cells, 10px mobile panel padding, 8px panel radius, 5px control radius, responsive navigation and scrollable tables. Use textual status as well as color. Keyboard focus and semantic labels; test WCAG contrast and keyboard navigation before production.
+Desktop sidebar 220px, header 56px, compact layout, 10px panel gaps, 12px × 14px desktop panel padding, 7px × 8px table cells, 10px mobile panel padding, 8px panel radius, 5px control radius, responsive navigation and scrollable tables. Use textual status as well as color. Keyboard focus and semantic labels; test WCAG contrast and keyboard navigation before production. The header toggle collapses desktop navigation to a 60px icon rail and remembers the choice across visits. On small screens a 48px icon rail remains available alongside the full navigation drawer.
 
 [Open interactive prototype](../ui/index.html). No wallet or market API calls. Navigation, lifecycle tabs, position inspect, radar filters, simulated pause/resume, mode and local configuration preview. Stop signing/wallet and other external actions are demo-only. All numbers and assets are synthetic. Full-page screenshots at 1440×1000 viewport; mobile at 390×844.
 

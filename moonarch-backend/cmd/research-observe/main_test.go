@@ -75,8 +75,11 @@ func TestDatabaseResumeUsesOnlyOpenSlotAndExactAmount(t *testing.T) {
 	}
 	defer conn.Close()
 	_, err = conn.ExecContext(ctx, `CREATE TEMP TABLE research_exit_inputs(screen_id bigint,mint text,quantity text,observed_at timestamptz);
+	CREATE TEMP TABLE token_security_snapshots(id bigint,sample_eligible boolean,report jsonb);
+	INSERT INTO token_security_snapshots VALUES(70,false,'{"verdict":"BLOCK"}'),(71,true,'{"verdict":"BLOCK"}'),(72,true,'{"verdict":"PASS"}');
 	CREATE TEMP TABLE research_exit_quotes(id bigserial,screen_id bigint,tick int,quantity numeric,quote jsonb,issue text,observed_at timestamptz,unique(screen_id,tick));
-	INSERT INTO research_exit_inputs VALUES(71,'mint','990',now()-interval '182 seconds'),(72,'expired','12',now()-interval '200 seconds');`)
+	INSERT INTO research_exit_inputs VALUES(70,'lower-priority','54',now()-interval '185 seconds'),
+	(71,'mint','990',now()-interval '182 seconds'),(72,'expired','12',now()-interval '200 seconds');`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,6 +97,11 @@ func TestDatabaseResumeUsesOnlyOpenSlotAndExactAmount(t *testing.T) {
 		did, err := observe(ctx, conn, j)
 		if err != nil || did != (i == 0) {
 			t.Fatalf("observation %d: %t %v", i, did, err)
+		}
+		if i == 0 {
+			if _, err := conn.ExecContext(ctx, "DELETE FROM research_exit_inputs WHERE screen_id=70"); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	var tick int

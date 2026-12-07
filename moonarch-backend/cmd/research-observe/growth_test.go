@@ -41,7 +41,7 @@ func TestGrowthObserverOnlyUsesSpareCapacityAndExactSize(t *testing.T) {
 		}
 	}
 	run(`CREATE TEMP TABLE paper_capacity(session_id int,slots int,next_entry bigint,settled bigint,cash bigint,pending_cost bigint,strategy text);
-	CREATE TEMP TABLE paper_engine(session_id int,state text,fault text,exit_heartbeat timestamptz,last_audit timestamptz);
+	CREATE TEMP TABLE paper_engine(session_id int,state text,fault text,exit_heartbeat timestamptz,last_audit timestamptz,mode text default 'PAPER');
 	CREATE TEMP TABLE research_exit_inputs(screen_id bigint,observed_at timestamptz);
 	CREATE TEMP TABLE research_exit_quotes(screen_id bigint,tick int);
 	CREATE TEMP TABLE token_security_snapshots(id bigint PRIMARY KEY,discovery bigint,observed_at timestamptz,rule_version text,report jsonb,evidence jsonb);

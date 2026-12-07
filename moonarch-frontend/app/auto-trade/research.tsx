@@ -42,6 +42,7 @@ type Fold = {
   labeled: number;
   eligible?: number;
   eligibleFullExits?: number;
+  modelDecisions?: { buy: number; resolved: number; censored: number; meanNet: number | null };
   heads: Record<string, Head>;
   metrics: Record<string, Performance>;
   validation: Record<string, Validation>;
@@ -239,12 +240,21 @@ export function Research({ mode }: { mode: "PAPER" | "SHADOW" }) {
                 ) : fold.eligibleFullExits != null && (
                   <Note>{fold.eligibleFullExits} eligible entries have all 12 valid exit quotes.</Note>
                 )}
+                {fold.modelDecisions && (
+                  <Note>
+                    AR-S2 BUY signals at 1 USDC each · {fold.modelDecisions.buy} total
+                    {" "}· {fold.modelDecisions.resolved} with a known exit · {fold.modelDecisions.censored} with an incomplete exit path.
+                    {fold.modelDecisions.meanNet != null && ` Resolved signals averaged ${fmt(fold.modelDecisions.meanNet)} USDC net.`}
+                    {fold.metrics["AR-S2"].unresolved > 0 && " The portfolio replay stops at the first unresolved position."}
+                  </Note>
+                )}
                 <div className="tablewrap">
                   <table>
                     <thead>
                       <tr>
                         {[
                           "Strategy",
+                          "Entries",
                           "Closed",
                           "Unresolved",
                           "Net P&L",
@@ -262,6 +272,7 @@ export function Research({ mode }: { mode: "PAPER" | "SHADOW" }) {
                         return (
                           <tr key={k}>
                             <td>{k}</td>
+                            <td>{m.trades + m.unresolved}</td>
                             <td>{m.trades}</td>
                             <td>{m.unresolved}</td>
                             <td
@@ -273,11 +284,11 @@ export function Research({ mode }: { mode: "PAPER" | "SHADOW" }) {
                                     : ""
                               }
                             >
-                              {fold.test ? fmt(m.realized, 6) : "—"}
+                              {fold.test ? fmt(m.realized) : "—"}
                             </td>
-                            <td>{fold.test ? fmt(m.endingNav, 6) : "—"}</td>
+                            <td>{fold.test ? fmt(m.endingNav) : "—"}</td>
                             <td>{pct(m.winRate)}</td>
-                            <td>{fmt(m.expectancy, 6)}</td>
+                            <td>{fmt(m.expectancy)}</td>
                           </tr>
                         );
                       })}

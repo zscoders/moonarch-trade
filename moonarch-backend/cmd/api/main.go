@@ -60,9 +60,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err = store.AuditPaper(ctx, true); err != nil {
-		return err
-	}
 	server := httpapi.New(store, key)
 	addr := os.Getenv("MOONARCH_LISTEN")
 	if addr == "" {
@@ -77,9 +74,23 @@ func run() error {
 	jupiter := market.Jupiter{CatalogMintPage: store.CatalogMintPage, Client: client, APIKey: os.Getenv("JUPITER_API_KEY")}
 	wake := make(chan struct{}, 1)
 	var workers sync.WaitGroup
-	workers.Go(func() { store.RunExits(ctx, jupiter) })
-	workers.Go(func() { store.Watch(ctx) })
-	workers.Go(func() { store.RunEntries(ctx, jupiter) })
+	var engines []workspace.Simulator
+	for _, mode := range []string{"PAPER", "SHADOW"} {
+		session, err := store.Session(ctx, mode)
+		if err != nil {
+			return err
+		}
+		engine := workspace.Simulator{Store: store, SessionID: session.ID}
+		if err := engine.AuditPaper(ctx, true); err != nil {
+			return err
+		}
+		engines = append(engines, engine)
+	}
+	for _, engine := range engines {
+		workers.Go(func() { engine.RunExits(ctx, jupiter) })
+		workers.Go(func() { engine.Watch(ctx) })
+		workers.Go(func() { engine.RunEntries(ctx, jupiter) })
+	}
 	shieldRPC, err := market.NewSolana(client, os.Getenv("MOONARCH_SOLANA_RPC_URL"))
 	if err != nil {
 		return err
@@ -89,10 +100,10 @@ func run() error {
 	})
 	workers.Go(func() { solana.Listen(ctx, wake) })
 	for _, source := range []market.Source{
-		{Name: "dex", Interval: market.Interval, Read: reader.SnapshotBatch},
+		{Name: "dex", Interval: 5 * time.Second, Read: reader.SnapshotBatch},
 		{Name: "discovery", Interval: 15 * time.Second, Read: jupiter.Discover},
 		{Name: "solana", Interval: 12 * time.Second, Wake: wake, Read: solana.Read},
-		{Name: "jupiter", Interval: market.Interval, Read: jupiter.Read},
+		{Name: "jupiter", Interval: 30 * time.Second, Read: jupiter.Read},
 	} {
 		workers.Go(func() { store.Poll(ctx, source) })
 	}

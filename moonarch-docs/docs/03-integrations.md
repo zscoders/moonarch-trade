@@ -15,14 +15,14 @@
 
 ## Phase 0 market observation
 
-`GET /v1/market/sol-usdc` serves the latest stored Orca SOL/USDC pool observation, poll attempt time, pool address and maximum observation age. The worker checks the DEX Screener pair endpoint every 30 seconds. A failed poll or an observation older than 90 seconds marks the last value stale. Before the first successful observation the response distinguishes startup from provider unavailability. Prices and transaction counts are pool reference data. Execution in later phases requires an independent fresh executable quote. [DEX Screener API](https://docs.dexscreener.com/api/reference)
+`GET /v1/market/sol-usdc` serves the latest stored Orca SOL/USDC pool observation, poll attempt time, pool address and maximum observation age. The worker waits five seconds between successful reads of the DEX Screener pair endpoint and backs off on errors. The provider can return a cached observation. A failed poll or an observation older than 90 seconds marks the last value stale. Before the first successful observation the response distinguishes startup from provider unavailability. Prices and transaction counts are pool reference data. Execution in later phases requires an independent fresh executable quote. [DEX Screener API](https://docs.dexscreener.com/api/reference)
 
 ## Phase 1 market ingestion
 
 | Source | Sampling and coverage | Journal identity |
 |---|---|---|
 | Solana RPC | Finalized transaction signatures involving the reference Orca pool. Includes failed transactions, slot, block time when available and RPC metadata. HTTP pages contain up to 128 signatures. WebSocket wakeups coalesce, with a one-second minimum between page requests and a 12-second polling fallback. | Transaction signature within this Solana mainnet stream |
-| DEX Screener snapshot | Existing reference pool, every 30 seconds. Archive changes in the normalized market fields and retain the selected raw pair. Unchanged reads still update the live projection’s freshness. | Pool, observation time and normalized value digest, with consecutive identical values suppressed |
+| DEX Screener snapshot | Existing reference pool, five seconds between successful reads. Archive changes in the normalized market fields and retain the selected raw pair. Unchanged reads still update the live projection’s freshness. | Pool, observation time and normalized value digest, with consecutive identical values suppressed |
 | DEX Screener discovery | Sample the first 30 distinct Solana mints in the latest public profiles once per minute. Resolve their pools in one batched token request and inspect up to 64 matching pairs per pass. Save first-seen pool metadata and mint provenance. | Solana pair address |
 | GeckoTerminal and DEX Screener discovery | Each minute read the first two pages of Solana pools ranked by 24-hour volume. Require age of at least 7 days and USD liquidity of at least 1 million on each provider. Match the ranked pair address on DEX Screener. Admit up to 8 distinct non-USDC base mints per poll in rank order. | Same Solana pair address |
 | PumpSwap discovery for Paper | Rotate two of ten transaction-ranked GeckoTerminal pages per poll. Match pool address and DEX on DEX Screener. Admit distinct base mints aged at least 30 minutes with $100k–$50M cap and tier-appropriate liquidity. | Same Solana pair address |

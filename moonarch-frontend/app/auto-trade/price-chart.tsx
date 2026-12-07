@@ -1,7 +1,6 @@
 "use client";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge, Card, CardHeader, Choice, Empty } from "../ui/components";
-import type { Mode } from "../navigation";
 import {
   chartSamples,
   type PricePoint,
@@ -27,37 +26,16 @@ const shortTime = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
 });
 const ranges = [
+  { label: "1m", hours: 1 / 60 },
   { label: "15m", hours: 0.25 },
   { label: "1H", hours: 1 },
   { label: "4H", hours: 4 },
   { label: "1D", hours: 24 },
 ];
 
-const Plot = memo(function Plot({
-  samples,
-  capital,
-}: {
-  samples: Sample[];
-  capital: boolean;
-}) {
-  const plot = useRef<HTMLDivElement>(null);
-  const [width, resize] = useState(600);
-  const [selected, inspect] = useState<number | null>(null);
-  useEffect(() => {
-    const el = plot.current;
-    if (!el) return;
-    const observer = new ResizeObserver(([entry]) =>
-      resize(Math.max(160, entry.contentRect.width)),
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-  const points = useMemo(
-    () =>
-      samples.filter(
-        (p): p is { time: number; value: number } => p.value !== null,
-      ),
-    [samples],
+function buildPlot(samples: Sample[], capital: boolean, width: number, height: number) {
+  const points = samples.filter(
+    (p): p is { time: number; value: number } => p.value !== null,
   );
   const first = samples[0].time;
   const last = samples[samples.length - 1].time;
@@ -70,16 +48,12 @@ const Plot = memo(function Plot({
   const left = 5,
     right = width - 66,
     top = 12,
-    bottom = 166;
+    bottom = height - 32;
   const x = (t: number) =>
     first === last
       ? (left + right) / 2
       : left + ((t - first) / (last - first)) * (right - left);
   const y = (v: number) => bottom - ((v - low) / (high - low)) * (bottom - top);
-  const index =
-    selected == null ? -1 : points.findIndex((p) => p.time === selected);
-  const active = points[index];
-  const end = points[points.length - 1];
   const segments: { time: number; value: number }[][] = [];
   let segment: typeof points | undefined;
   for (const p of samples) {
@@ -96,6 +70,59 @@ const Plot = memo(function Plot({
     }
     segment.push({ time: p.time, value: p.value });
   }
+  const paths = segments.map((group) => {
+    const start = group[0];
+    const cx = x(start.time);
+    const cy = y(start.value);
+    if (group.length === 1) return { key: start.time, cx, cy };
+    const line = group
+      .map((p, i) =>
+        i && capital
+          ? `H${x(p.time)}V${y(p.value)}`
+          : `${i ? "L" : "M"}${x(p.time)} ${y(p.value)}`,
+      )
+      .join(" ");
+    return { key: start.time, line, fill: line + `V${bottom}H${cx}Z` };
+  });
+  return { points, first, last, high, low, left, right, top, bottom, x, y, paths };
+}
+
+function nearestIndex(points: { time: number }[], time: number) {
+  let lo = 0;
+  let hi = points.length - 1;
+  while (lo < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (points[mid].time < time) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo > 0 && time - points[lo - 1].time < points[lo].time - time ? lo - 1 : lo;
+}
+
+const Plot = memo(function Plot({
+  samples,
+  capital,
+}: {
+  samples: Sample[];
+  capital: boolean;
+}) {
+  const plot = useRef<HTMLDivElement>(null);
+  const [{ width, height }, resize] = useState({ width: 600, height: 198 });
+  const [selected, inspect] = useState<number | null>(null);
+  useEffect(() => {
+    const el = plot.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([{ contentRect }]) => {
+      resize({ width: contentRect.width, height: contentRect.height });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const { points, first, last, high, low, left, right, top, bottom, x, y, paths } =
+    useMemo(() => buildPlot(samples, capital, width, height), [samples, capital, width, height]);
+  const nearest = selected === null ? -1 : nearestIndex(points, selected);
+  const index = points[nearest]?.time === selected ? nearest : -1;
+  const active = points[index];
+  const end = points[points.length - 1];
   function pointer(clientX: number) {
     const el = plot.current;
     if (!el) return;
@@ -103,11 +130,7 @@ const Plot = memo(function Plot({
       first +
       ((clientX - el.getBoundingClientRect().left - left) / (right - left)) *
         (last - first);
-    const closest = points.reduce(
-      (best, p) => (Math.abs(p.time - t) < Math.abs(best.time - t) ? p : best),
-      end,
-    );
-    inspect(closest.time);
+    inspect(points[nearestIndex(points, t)].time);
   }
   return (
     <div
@@ -157,7 +180,7 @@ const Plot = memo(function Plot({
         e.preventDefault();
       }}
     >
-      <svg viewBox={`0 0 ${width} 198`} aria-hidden="true">
+      <svg viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
         <defs>
           <linearGradient id="price-fill" x1="0" y1="0" x2="0" y2="1">
             <stop stopColor="var(--primary)" stopOpacity=".22" />
@@ -175,35 +198,14 @@ const Plot = memo(function Plot({
             </g>
           );
         })}
-        {segments.map((group) => {
-          const start = group[0];
-          if (group.length === 1)
-            return (
-              <circle
-                key={start.time}
-                cx={x(start.time)}
-                cy={y(start.value)}
-                r={3}
-                fill="var(--primary)"
-              />
-            );
-          const line = group
-            .map((p, i) =>
-              i && capital
-                ? `H${x(p.time)}V${y(p.value)}`
-                : `${i ? "L" : "M"}${x(p.time)} ${y(p.value)}`,
-            )
-            .join(" ");
-          return (
-            <g key={start.time}>
-              <path
-                d={line + `V${bottom}H${x(start.time)}Z`}
-                fill="url(#price-fill)"
-              />
-              <path className="series" d={line} />
-            </g>
-          );
-        })}
+        {paths.map((path) => path.line === undefined ? (
+          <circle key={path.key} cx={path.cx} cy={path.cy} r={3} fill="var(--primary)" />
+        ) : (
+          <g key={path.key}>
+            <path d={path.fill} fill="url(#price-fill)" />
+            <path className="series" d={path.line} />
+          </g>
+        ))}
         <circle
           cx={x(end.time)}
           cy={y(end.value)}
@@ -224,7 +226,7 @@ const Plot = memo(function Plot({
               <text
                 key={f}
                 x={x(t)}
-                y="191"
+                y={height - 7}
                 textAnchor={
                   last === first || f === 0.5
                     ? "middle"
@@ -233,7 +235,7 @@ const Plot = memo(function Plot({
                       : "end"
                 }
               >
-                {shortTime.format(t)}
+                {(last - first <= 60000 ? clock : shortTime).format(t)}
               </text>
             );
           },
@@ -269,31 +271,46 @@ const Plot = memo(function Plot({
 });
 
 type Props = {
+  portfolioFirst: boolean;
   history?: PricePoint[];
   snapshot?: Snapshot | null;
   status: string;
   portfolioStatus: string;
   equity?: PricePoint[];
+  valuations?: PricePoint[];
+  asOf?: string;
   initialCapital: number | null;
   createdAt?: string;
-  mode: Mode;
   observations?: PricePoint[];
 };
 
 export const PriceChart = memo(function PriceChart({
+  portfolioFirst,
   history = emptyHistory,
   snapshot,
   status,
   portfolioStatus,
   equity = emptyHistory,
+  valuations = emptyHistory,
+  asOf,
   initialCapital,
   createdAt,
-  mode,
   observations = emptyHistory,
 }: Props) {
-  const [hours, setHours] = useState(1);
-  const [basis, setBasis] = useState("market");
-  const capital = basis === "capital" && mode === "PAPER";
+  const initialCapitalHours = portfolioFirst ? 15 / 60 : 1 / 60;
+  const [marketHours, setMarketHours] = useState(1);
+  const [capitalHours, setCapitalHours] = useState(initialCapitalHours);
+  const [basis, setBasis] = useState(portfolioFirst ? "capital" : "market");
+  // Next keeps visited pages mounted. Restore the Auto Trade view when it is hidden.
+  useLayoutEffect(() => {
+    if (portfolioFirst) return () => {
+      setCapitalHours(initialCapitalHours);
+      setBasis("capital");
+    };
+  }, [portfolioFirst, initialCapitalHours]);
+  const capital = basis === "capital";
+  const hours = capital ? capitalHours : marketHours;
+  const setHours = capital ? setCapitalHours : setMarketHours;
   const market = useMemo(
     () =>
       chartSamples(
@@ -308,23 +325,23 @@ export const PriceChart = memo(function PriceChart({
     () =>
       capital
         ? chartSamples(
-            equity,
+            [...equity, ...valuations],
             undefined,
             initialCapital != null && createdAt
               ? { at: createdAt, price: String(initialCapital) }
               : undefined,
           )
         : [],
-    [capital, equity, initialCapital, createdAt],
+    [capital, equity, valuations, initialCapital, createdAt],
   );
   const series = capital ? nav : market;
+  const endTime = capital && asOf ? Date.parse(asOf) : series.at(-1)?.time;
   const samples = useMemo(() => {
-    const latest = series.at(-1);
-    return latest
-      ? series.filter((p) => p.time >= latest.time - hours * 3600000)
+    return endTime != null
+      ? series.filter((p) => p.time >= endTime - hours * 3600000)
       : [];
-  }, [series, hours]);
-  const current = samples.at(-1);
+  }, [series, hours, endTime]);
+  const current = series.findLast(p => p.value != null);
   const hasPoints = samples.some((p) => p.value != null);
   const state = capital ? portfolioStatus : status;
   return (
@@ -364,7 +381,7 @@ export const PriceChart = memo(function PriceChart({
       {hasPoints ? (
         <Plot key={basis + hours} samples={samples} capital={capital} />
       ) : (
-        <Empty className="chart-empty">Awaiting recorded samples.</Empty>
+        <Empty className="chart-empty">{capital && current ? "No recorded valuation in this time range." : "Awaiting recorded samples."}</Empty>
       )}
       <div className="chart-caption">
         <span>
@@ -376,7 +393,6 @@ export const PriceChart = memo(function PriceChart({
             : "Awaiting observation"}
         </span>
       </div>
-      {mode === "PAPER" && (
         <div className="chart-basis" role="group" aria-label="Chart series">
           <Choice selected={!capital} onClick={() => setBasis("market")}>
             Market price
@@ -385,7 +401,6 @@ export const PriceChart = memo(function PriceChart({
             Portfolio growth
           </Choice>
         </div>
-      )}
     </Card>
   );
 });

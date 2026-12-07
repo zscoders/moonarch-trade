@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"moonarch-backend/internal/capital"
 	"moonarch-backend/internal/market"
 	"moonarch-backend/internal/paper"
 	"moonarch-backend/internal/shield"
@@ -22,6 +23,7 @@ const growthTarget int64 = 10_000_000
 type exposure struct {
 	ID, Version, Discovery, Notional, BuyFee, Peak int64
 	Mint, Quantity, State, Reason, Profile         string
+	SimulationScreen                               bool
 	Opened, ClaimUntil                             time.Time
 }
 
@@ -29,9 +31,9 @@ type exposure struct {
 func (p exposure) priceExit(net int64, momentum bool, now time.Time) string {
 	if p.Profile != exitGrowthProfile {
 		switch {
-		case net <= -20_020:
+		case net <= -(p.Notional+p.BuyFee+49)/50:
 			return "STOP_LOSS"
-		case net >= 30_030:
+		case net >= ((p.Notional+p.BuyFee)*3+99)/100:
 			return "TAKE_PROFIT"
 		case now.Sub(p.Opened) >= paper.Hold:
 			return "TIME_LIMIT"
@@ -84,8 +86,7 @@ func reconcile(ctx context.Context, tx *sql.Tx, e engineRow, p exposure) error {
 		return err
 	}
 	net := proceeds - p.Notional - p.BuyFee - paper.Fee
-	gain := max(int64(0), prior+net-high)
-	reserve, feeTopup := gain/5, gain/10
+	_, reserve, feeTopup := capital.ProfitAllocation(prior, high, net)
 	_, err = tx.ExecContext(ctx, `INSERT INTO paper_ledger(position_id,side,cash_delta,reserve_delta,fee_delta,fee_cost,token_delta,proceeds,realized)
  VALUES($1,'SELL',$2,$3,$4,$5,-($6::numeric),$7,$8)`, p.ID, proceeds-reserve-feeTopup, reserve, feeTopup-paper.Fee, paper.Fee, p.Quantity, proceeds, net)
 	if err != nil {
@@ -106,7 +107,7 @@ func reconcile(ctx context.Context, tx *sql.Tx, e engineRow, p exposure) error {
 	return event(ctx, tx, e, "SELL_RECONCILED", p.ID)
 }
 
-func (s Store) dueExits(ctx context.Context) ([]exposure, error) {
+func (s Simulator) dueExits(ctx context.Context) ([]exposure, error) {
 	var due []exposure
 	err := s.paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE paper_engine SET exit_heartbeat=clock_timestamp() WHERE session_id=$1", e.ID); err != nil {
@@ -116,7 +117,7 @@ func (s Store) dueExits(ctx context.Context) ([]exposure, error) {
 			return nil
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT p.id,p.version,p.discovery,p.mint,p.quantity::text,p.state,p.exit_reason,p.opened_at,
- p.entry_notional,p.exit_profile,p.peak_net,coalesce(b.fee_cost,$2::bigint) FROM paper_positions p
+ p.entry_notional,p.exit_profile,p.simulation_screen,p.peak_net,coalesce(b.fee_cost,$2::bigint) FROM paper_positions p
  LEFT JOIN paper_ledger b ON b.position_id=p.id AND b.side='BUY'
  WHERE p.session_id=$1 AND p.state<>'CLOSED' AND p.next_check<=now()
  ORDER BY (p.state IN ('BUY_PENDING','EXIT_PENDING')) DESC,p.next_check,p.id LIMIT 6`, e.ID, paper.Fee)
@@ -126,7 +127,7 @@ func (s Store) dueExits(ctx context.Context) ([]exposure, error) {
 		var queue []exposure
 		for rows.Next() {
 			var p exposure
-			if err = rows.Scan(&p.ID, &p.Version, &p.Discovery, &p.Mint, &p.Quantity, &p.State, &p.Reason, &p.Opened, &p.Notional, &p.Profile, &p.Peak, &p.BuyFee); err != nil {
+			if err = rows.Scan(&p.ID, &p.Version, &p.Discovery, &p.Mint, &p.Quantity, &p.State, &p.Reason, &p.Opened, &p.Notional, &p.Profile, &p.SimulationScreen, &p.Peak, &p.BuyFee); err != nil {
 				rows.Close()
 				return err
 			}
@@ -158,7 +159,7 @@ func (s Store) dueExits(ctx context.Context) ([]exposure, error) {
 
 // The timer continues reconciling receipts and scheduling other mints while
 // slow provider calls complete. The durable lease excludes each in-flight mint.
-func (s Store) runExitWorker(ctx context.Context, q Quoter) {
+func (s Simulator) runExitWorker(ctx context.Context, q Quoter) {
 	var probes sync.WaitGroup
 	defer probes.Wait()
 	worker(ctx, time.Second, "exit", func(tickCtx context.Context) error {
@@ -180,7 +181,7 @@ func (s Store) runExitWorker(ctx context.Context, q Quoter) {
 }
 
 // Synchronous iteration for deterministic recovery and qualification checks.
-func (s Store) exitTick(ctx context.Context, q Quoter) error {
+func (s Simulator) exitTick(ctx context.Context, q Quoter) error {
 	due, err := s.dueExits(ctx)
 	if err != nil {
 		return err
@@ -194,7 +195,7 @@ func (s Store) exitTick(ctx context.Context, q Quoter) error {
 	return errors.Join(errs...)
 }
 
-func (s Store) probeExit(ctx context.Context, q Quoter, p exposure) error {
+func (s Simulator) probeExit(ctx context.Context, q Quoter, p exposure) error {
 	quoteCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	quote, fetchErr := q.PaperQuote(quoteCtx, p.Mint, shield.USDC, p.Quantity)
 	cancel()
@@ -266,7 +267,9 @@ func (s Store) probeExit(ctx context.Context, q Quoter, p exposure) error {
 			}
 			return event(ctx, tx, e, "FULL_EXIT_INTENT", p.ID)
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE paper_positions SET state='OPEN',failures=0,quote_issue='',value_units=$2,valued_at=$3,peak_net=$4,next_check=clock_timestamp(),version=version+1 WHERE id=$1`, p.ID, proceeds, quote.ReceivedAt, peak)
+		_, err = tx.ExecContext(ctx, `UPDATE paper_positions SET state='OPEN',failures=0,quote_issue='',value_units=$2,valued_at=$3,peak_net=$4,
+ next_check=clock_timestamp()+CASE WHEN simulation_screen THEN interval '5 seconds' ELSE interval '0 seconds' END,
+ version=version+1 WHERE id=$1`, p.ID, proceeds, quote.ReceivedAt, peak)
 		if err != nil {
 			return err
 		}
@@ -303,7 +306,15 @@ func exitMarket(ctx context.Context, tx *sql.Tx, e engineRow, p exposure, wantMo
 	if err = json.Unmarshal(report, &r); err != nil {
 		return "", false, err
 	}
-	if r.Verdict != "PASS" || r.Mint != p.Mint {
+	allowed := r.Verdict == "PASS"
+	if p.SimulationScreen {
+		var current shield.Report
+		if err := json.Unmarshal(report, &current); err != nil {
+			return "", false, err
+		}
+		allowed = shield.SimulationScreen(current)
+	}
+	if !allowed || r.Mint != p.Mint {
 		return "SECURITY_GATE", false, nil
 	}
 	if e.State == "EXIT_ONLY" || p.Reason == "EXIT_ONLY" {

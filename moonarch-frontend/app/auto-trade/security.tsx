@@ -11,6 +11,8 @@ import {
 } from "../ui/components";
 
 import type { Stage } from "../navigation";
+import { CopyContract } from "../ui/copy-contract";
+import { decimal } from "../ui/numbers";
 import {
   Trades,
   type Desk,
@@ -155,7 +157,7 @@ function Decision({ r }: { r: Report }) {
             <div key={name}>
               <dt>{metrics[name] ?? name}</dt>
               <dd>
-                {value.toLocaleString("en-US", { maximumFractionDigits: 4 })}
+                {decimal.format(value)}
               </dd>
             </div>
           ))}
@@ -336,6 +338,7 @@ export function Security({
                               {c.pair.baseToken.symbol?.[0]}
                             </span>
                             {c.pair.baseToken.symbol}
+                            <div><CopyContract mint={c.pair.baseToken.address} symbol={c.pair.baseToken.symbol} /></div>
                           </td>
                           <td>{c.pair.dexId}</td>
                           <td>{format(c.observedAt)}</td>
@@ -379,6 +382,7 @@ export function Security({
                             <span className="coin">{r.symbol?.[0] || "·"}</span>
                             {r.symbol || r.mint.slice(0, 8)}
                             <div className="tiny">{r.dex}</div>
+                            <CopyContract mint={r.mint} symbol={r.symbol} />
                           </td>
                           <td className="reason">{reason(r)}</td>
                           <td>

@@ -18,7 +18,6 @@ const (
 	Endpoint = "https://api.dexscreener.com/latest/dex/pairs/solana/" + Pool
 	sol      = "So11111111111111111111111111111111111111112"
 	usdc     = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
-	Interval = 30 * time.Second
 	MaxAge   = 90 * time.Second
 )
 

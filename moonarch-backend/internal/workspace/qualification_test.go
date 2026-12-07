@@ -32,14 +32,14 @@ func TestQualificationReplay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	check(s.AuditPaper(ctx, true))
-	check(s.exitTick(ctx, CycleQuote{}))
+	check(paperSimulator(t, s).AuditPaper(ctx, true))
+	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{}))
 	session, err := s.Session(ctx, "PAPER")
 	check(err)
 	check(s.Command(ctx, PaperCommand{Session: session.ID, Key: uuid.NewString(), Action: "resume", Expected: 1}))
 	SeedPaperCandidate(t, s, ctx)
-	check(s.entry(ctx, CycleQuote{}))
-	check(s.exitTick(ctx, CycleQuote{}))
+	check(paperSimulator(t, s).entry(ctx, CycleQuote{}))
+	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{}))
 
 	normalSeconds := 1
 	if raw := os.Getenv("MOONARCH_QUALIFY_SECONDS"); raw != "" {
@@ -83,12 +83,12 @@ func TestQualificationReplay(t *testing.T) {
 				exitDone = make(chan error, 1)
 				go func() {
 					at := time.Now()
-					err := s.exitTick(ctx, CycleQuote{positive: true})
+					err := paperSimulator(t, s).exitTick(ctx, CycleQuote{positive: true})
 					if err == nil {
-						err = s.exitTick(ctx, CycleQuote{})
+						err = paperSimulator(t, s).exitTick(ctx, CycleQuote{})
 					}
 					if err == nil {
-						err = s.AuditPaper(ctx, false)
+						err = paperSimulator(t, s).AuditPaper(ctx, false)
 					}
 					exitTime = time.Since(at)
 					exitDone <- err

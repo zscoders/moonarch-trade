@@ -76,7 +76,7 @@ func TestFoundationRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if paper.ID == shadow.ID || paper.SigningAllowed || shadow.SigningAllowed || shadow.Active != nil || paper.Active == nil || *paper.Active != "8.00" {
+	if paper.ID == shadow.ID || paper.SigningAllowed || shadow.SigningAllowed || shadow.Active == nil || *shadow.Active != "8.00" || paper.Active == nil || *paper.Active != "8.00" {
 		t.Fatal("session isolation failed")
 	}
 	if _, err = db.ExecContext(ctx, "INSERT INTO workspace_sessions(mode) VALUES ('LIVE')"); err == nil {
@@ -357,4 +357,14 @@ func TestMarketChartKeepsRecentObservations(t *testing.T) {
 	if err != nil || update.Snapshot == nil || update.Snapshot.PriceUSD != "6" || len(update.History) != 0 {
 		t.Fatalf("unexpected stream snapshot %+v: %v", update, err)
 	}
+}
+
+// paperSimulator binds existing single-account integration fixtures to Paper.
+func paperSimulator(t *testing.T, s Store) Simulator {
+	t.Helper()
+	var id string
+	if err := s.DB.QueryRow("SELECT id FROM workspace_sessions WHERE mode='PAPER'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return Simulator{s, id}
 }

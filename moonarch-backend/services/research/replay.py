@@ -31,9 +31,11 @@ def dataset(records):
         row["start"] = seconds(row["at"])
         pools[row["pool"]].append(row)
     for group in pools.values():
-        next_block = float("inf")
+        next_block = next_simulation_block = float("inf")
         for row in sorted(group, key=lambda r: (r["start"], r["id"]), reverse=True):
-            label(row, next_block)
+            label(row, next_simulation_block if row.get("simulationEligible") else next_block)
+            if not row.get("simulationScreen", row["shield"] == "PASS"):
+                next_simulation_block = row["start"]
             if row["shield"] != "PASS":
                 next_block = row["start"]
     return sorted(records, key=lambda r: (r["start"], r["id"]))
@@ -69,7 +71,7 @@ def label(row, blocked_at):
             row.update(risk=1, risk_end=at)
         if continuous and row["end"] is None:
             reason = None
-            if row["shield"] == "PASS" and start < blocked_at <= at:
+            if (row["shield"] == "PASS" or row.get("simulationEligible")) and start < blocked_at <= at:
                 reason = "SECURITY_GATE"
             elif net <= -20_020:
                 reason = "STOP_LOSS"
@@ -83,7 +85,7 @@ def label(row, blocked_at):
             row.update(risk=0, risk_end=at)
 
 
-def simulate(rows, actions):
+def simulate(rows, actions, loss_cooldown=None):
     cash, reserve, fees = 8_000_000, 20_000_000, 2_000_000
     peak = 30_000_000
     worst_dd = 0.
@@ -101,7 +103,8 @@ def simulate(rows, actions):
         nav = cash + fees + reserve
         key = (row["pool"], row["signal"])
         if (key in signals or not row["signal"] or cash < NOTIONAL or fees < 2*FEE
-                or NOTIONAL > nav//20 or nav <= peak-peak//10 or streak >= 3
+                or NOTIONAL > nav//20 or nav <= peak-peak//10
+                or (streak >= 3 and (loss_cooldown is None or row["start"] < busy_until + loss_cooldown))
                 or -by_day[day] >= (nav-by_day[day])*3//100):
             continue
         signals.add(key)

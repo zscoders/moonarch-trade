@@ -72,12 +72,14 @@ func (b *budget) RoundTrip(r *http.Request) (*http.Response, error) {
 func observe(ctx context.Context, conn *sql.Conn, j market.Jupiter) (bool, error) {
 	var s slot
 	err := conn.QueryRowContext(ctx, `WITH due AS (
-	 SELECT screen_id,mint,quantity,observed_at,floor(extract(epoch FROM now()-observed_at)/15)::int tick
-	 FROM research_exit_inputs WHERE observed_at>now()-interval '195 seconds' AND observed_at<=now()-interval '15 seconds')
+	 SELECT i.screen_id,i.mint,i.quantity,i.observed_at,floor(extract(epoch FROM now()-i.observed_at)/15)::int tick,
+	        (s.sample_eligible OR s.report->>'verdict'='PASS') AS candidate
+	 FROM research_exit_inputs i JOIN token_security_snapshots s ON s.id=i.screen_id
+	 WHERE i.observed_at>now()-interval '195 seconds' AND i.observed_at<=now()-interval '15 seconds')
 	 SELECT screen_id,mint,quantity,tick,observed_at+make_interval(secs=>15*tick) AS opens
 	 FROM due WHERE tick BETWEEN 1 AND 12 AND NOT EXISTS(
 	   SELECT 1 FROM research_exit_quotes q WHERE q.screen_id=due.screen_id AND q.tick=due.tick)
-	 ORDER BY opens,screen_id LIMIT 1`).Scan(&s.id, &s.mint, &s.quantity, &s.tick, &s.due)
+	 ORDER BY candidate DESC,opens,screen_id LIMIT 1`).Scan(&s.id, &s.mint, &s.quantity, &s.tick, &s.due)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

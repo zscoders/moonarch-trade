@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"time"
 
+	"moonarch-backend/internal/paper"
 	"moonarch-backend/internal/shield"
 )
 
@@ -47,10 +48,16 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
     SELECT max(last_flow_observation) AS last_flow_observation FROM discovery_cohorts
     WHERE discovery=e.sequence AND cohort IN ('organic_flow','jupiter_trending_5m')
  ) flow ON true
- LEFT JOIN LATERAL (SELECT id,observed_at,evidence,rule_version FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5,$6) ORDER BY id DESC LIMIT 1) p ON true
+ LEFT JOIN LATERAL (SELECT id,observed_at,evidence,rule_version,report,sample_eligible FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5,$6) ORDER BY id DESC LIMIT 1) p ON true
  WHERE e.kind='pool.discovered' AND e.source='discovery' AND (p.id IS NULL OR p.rule_version<>$1 OR p.id<=req.after_screen OR p.observed_at<now()-interval '5 minutes')
  ORDER BY EXISTS(SELECT 1 FROM paper_positions pos WHERE pos.discovery=e.sequence AND pos.state<>'CLOSED') DESC,
  (req.discovery IS NOT NULL AND coalesce(p.id,0)<=req.after_screen) DESC,
+ (coalesce((SELECT max(id) FROM token_security_snapshots),0)%8=6 AND
+    (p.sample_eligible OR (p.report->'gates' @> '[{"code":"LP_BURNED"}]' AND
+     p.report->'gates' @> '[{"code":"MINT_CHECKED"}]' AND p.report->'gates' @> '[{"code":"DEPTH_CHECKED"}]'
+     AND (p.report#>>'{features,maxImpactBps}')::numeric<=100
+     AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(p.report->'gates') g
+       WHERE g->>'status'='RISK' AND g->>'code' NOT IN ('LOW_ORGANIC_BUYS','PRICE_IMPACT'))))) IS TRUE DESC,
  (CASE WHEN jsonb_typeof(e.payload->'marketCap')='number' THEN
   CASE coalesce((SELECT max(id) FROM token_security_snapshots),0)%8
    WHEN 1 THEN (e.payload->>'marketCap')::numeric>=100000 AND (e.payload->>'marketCap')::numeric<1000000
@@ -128,8 +135,8 @@ func (s Store) saveScreen(ctx context.Context, c shield.Candidate, e shield.Evid
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(64721,2)"); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report)
- VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(discovery,rule_version,previous_id) DO NOTHING`, c.Sequence, prev, report.Mint, shield.Version, e.DecisionAt, evidence, raw)
+	_, err = tx.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible)
+ VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(discovery,rule_version,previous_id) DO NOTHING`, c.Sequence, prev, report.Mint, shield.Version, e.DecisionAt, evidence, raw, paper.SampleProbe(report, e))
 	if err != nil {
 		return err
 	}

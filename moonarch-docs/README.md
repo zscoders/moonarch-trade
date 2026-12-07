@@ -2,7 +2,7 @@
 
 Development blueprint · 2026-12-06
 
-Phases 0–3 run locally. Paper can execute the AR-S1 micro lifecycle and reconcile its ledger. Live Market opens a separate observation session. See the [local runbook](../moonarch-backend/README.md) and [validation record](VALIDATION.md).
+Phases 0–3 run locally. Paper can execute the AR-S1 micro lifecycle and reconcile its ledger. Live Market opens a separate simulation account with its own compounded virtual balance. See the [local runbook](../moonarch-backend/README.md) and [validation record](VALIDATION.md).
 
 moonarch.trade is a single-operator terminal for autonomous Solana spot trading. Auto Trade follows each opportunity from discovery and security screening through entry, monitoring, full exit and reconciliation. The research plan compares the AR-S1 baseline with the AR-S2 adaptive policy. Both identifiers refer to strategies within moonarch.trade.
 

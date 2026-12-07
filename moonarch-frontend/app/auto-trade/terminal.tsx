@@ -19,6 +19,7 @@ import { SmartMoney } from "../smart-money/activity";
 import { Research } from "./research";
 import { WorkspaceShell } from "../ui/workspace-shell";
 import { Icon } from "../ui/icons";
+import { decimal } from "../ui/numbers";
 import {
   menuHref,
   stageMenus,
@@ -32,6 +33,7 @@ import {
   EngineHealth,
   PaperLedger,
   amount,
+  navAmount,
   paperStrategies,
   portfolioValuationAt,
   strategyName,
@@ -57,6 +59,7 @@ type Session = {
   entryAllowed: boolean;
   exitAllowed: boolean;
   signingAllowed: boolean;
+  autoCompounding: boolean;
 };
 type Workspace = { sources: SourceState[]; session: Session; feed: MarketFeed };
 const windows = [
@@ -75,16 +78,12 @@ const compact = new Intl.NumberFormat("en-US", {
   style: "currency",
   currency: "USD",
 });
-const integer = new Intl.NumberFormat("en-US");
+const wib = new Intl.DateTimeFormat("en-GB", {
+  timeStyle: "medium",
+  timeZone: "Asia/Jakarta",
+});
 function time(value?: string | null) {
-  return value
-    ? new Intl.DateTimeFormat("en-GB", {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        timeZone: "Asia/Jakarta",
-      }).format(new Date(value)) + " WIB"
-    : "—";
+  return value ? wib.format(new Date(value)) + " WIB" : "—";
 }
 
 function FlowTable({ snapshot }: { snapshot?: Snapshot | null }) {
@@ -116,8 +115,8 @@ function FlowTable({ snapshot }: { snapshot?: Snapshot | null }) {
                     "—"
                   )}
                 </td>
-                <td>{b == null ? "—" : integer.format(b)}</td>
-                <td>{s == null ? "—" : integer.format(s)}</td>
+                <td>{b == null ? "—" : decimal.format(b)}</td>
+                <td>{s == null ? "—" : decimal.format(s)}</td>
               </tr>
             );
           })}
@@ -224,6 +223,10 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
     desk && holding && portfolioValuationAt(desk.rows, clock || Date.parse(desk.asOf)) == null
       ? null
       : desk?.equity;
+  const lastEquity = paperDesk.lastEquity;
+  const equityNote = equity == null && lastEquity
+    ? "Last valuation · " + time(lastEquity.at)
+    : "Executable NAV · USDC at modeled parity";
   const money = (s?: string | null) =>
     s == null ? "—" : usd.format(Number(s));
   const capital =
@@ -259,30 +262,25 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
         <div>
           <div className="eyebrow">
             Autonomous engine ·{" "}
-            {paper
-              ? desk?.strategy
-                ? strategyName(desk.strategy)
-                : "—"
-              : "AR-SHIELD"}
+            {desk?.strategy ? strategyName(desk.strategy) : "—"}
           </div>
           <h2>
             <span
               className={
                 "dot " +
-                (offline || (paper && state !== "RUNNING") ? "idle" : "")
+                (offline || state !== "RUNNING" ? "idle" : "")
               }
             />
             {engineState}
           </h2>
           <div className="tiny">
-            {paper
-              ? "Screening → entry → full exit → reconciliation"
-              : "Discovery → security screening → recorded decision"}{" "}
-            · {paper ? "Paper" : "Live Market"} workspace
+            {paper ? "Paper" : "Live Market"} simulation · virtual fills on market quotes
           </div>
           {desk?.strategy === "AR-S2/micro-candidate-1" && (
             <Note>{desk.growth?.modelSupport && !desk.growth.modelSupport.hasModel
               ? "Waiting for the first trained AR-S2 model."
+              : desk.growth?.modelSupport?.trialProbes
+                ? `AR-S2 tests its entry decisions against live quotes. Its trial reference uses ${desk.growth.modelSupport.trialProbes} labeled historical probes.`
               : desk.growth?.modelSupport && !desk.growth.modelSupport.hasBounds
                 ? `AR-S2 is collecting eligible training samples (${desk.growth.modelSupport.eligible}). Paper buys are waiting for model coverage.`
                 : "Entries require a model BUY for the current screen."}</Note>
@@ -296,12 +294,12 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
         </ButtonLink>
       </div>
       <div className="hero-controls">
-        {paper && desk ? (
+        {desk ? (
           <>
             <Field className="strategy-field">
-              Paper strategy
+              Simulation strategy
               <Select
-                aria-label="Paper strategy"
+                aria-label="Simulation strategy"
                 value={desk.strategy ?? ""}
                 disabled={paperDesk.busy || !desk.strategy}
                 onChange={(event) =>
@@ -328,7 +326,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
             >
               {desk.state === "RUNNING"
                 ? "Pause entries"
-                : "Start / resume Paper"}
+                : paper ? "Start / resume Paper" : "Start / resume simulation"}
             </Button>
             <Button
               disabled={paperDesk.busy || desk.state === "EXIT_ONLY"}
@@ -348,35 +346,23 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
     </Card>
   );
   const metrics = (
-    <div className="grid g4">
+    <div className="grid g4 portfolio-metrics">
       <Metric
         icon="wallet"
-        label={paper ? "Initial capital" : "Workspace capital"}
+        label="Initial virtual capital"
         value={capital == null ? "—" : usd.format(capital)}
-        note={paper ? "Protected reserve included" : "Read-only observation"}
+        note="Protected reserve included"
       />
       <Metric
         icon="trend"
-        label={paper ? "Virtual equity" : "SOL reference price"}
-        value={
-          paper
-            ? equity == null
-              ? "—"
-              : "$" + amount(equity)
-            : snap
-              ? usd.format(Number(snap.priceUsd))
-              : "—"
-        }
-        note={
-          paper
-            ? "Executable NAV · USDC at modeled parity"
-            : "Orca · SOL / USDC"
-        }
+        label="Virtual equity"
+        value={equity != null ? "$" + amount(equity) : lastEquity?.price != null ? navAmount(lastEquity.price) : "—"}
+        note={equityNote}
       />
       <Metric
         icon="positions"
         label="Realized net P&L"
-        value={paper && desk ? "$" + amount(desk.realized) : "—"}
+        value={desk ? "$" + amount(desk.realized) : "—"}
         tone={
           desk?.realized && Number(desk.realized) !== 0
             ? Number(desk.realized) > 0
@@ -385,41 +371,38 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
             : ""
         }
         note={
-          paper && desk?.growth
+          desk?.growth
             ? `Net goal per close · $${amount(desk.growth.profitTargetMin)}–$${amount(desk.growth.profitTargetMax)}`
-            : paper ? "After both simulated fill fees" : "Read-only observation"
+            : "After both simulated fill fees"
         }
       />
       <Metric
         icon="exposure"
         label="Open exposure"
-        value={paper && desk ? "$" + amount(desk.exposure) : "—"}
-        note={paper && desk?.growth
+        value={desk ? "$" + amount(desk.exposure) : "—"}
+        note={desk?.growth
           ? `${desk.growth.slotsUsed} / ${desk.growth.slotsLimit} position slots used`
-          : paper ? "Reserved or open notional" : "No funded session"}
+          : "Reserved or open notional"}
       />
     </div>
   );
   const chart = (
     <PriceChart
-      key={session?.sessionId ?? mode}
+      portfolioFirst={menu === "auto-trade"}
       history={archive?.history}
       observations={update?.history}
       snapshot={snap}
-      portfolioStatus={
-        holding && equity == null && paperDesk.connection === "Streaming"
-          ? "Awaiting valuation"
-          : paperDesk.connection
-      }
+      portfolioStatus={paperDesk.connection}
       status={status}
       initialCapital={capital}
       createdAt={session?.createdAt}
       equity={desk?.history}
-      mode={mode}
+      valuations={paperDesk.valuations}
+      asOf={desk?.asOf}
     />
   );
   const controls = (
-    <Card id="engine-controls">
+    <Card id="engine-controls" className="engine-controls">
       <CardHeader title="Engine controls">
         <Badge tone="violet">SAFE MODE</Badge>
       </CardHeader>
@@ -440,13 +423,18 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
           <Input readOnly value={capital == null ? "—" : capital.toFixed(2)} />
         </Field>
       </div>
-      <Field className="checkline">
-        <Input type="checkbox" disabled checked={paper} readOnly />
-        Auto compounding
-      </Field>
       <dl className="kv">
+        <dt>Auto compounding</dt>
+        <dd>{session ? (
+          <span className="compounding-status" data-enabled={session.autoCompounding}>
+            <span className="compounding-mark" aria-hidden="true">
+              {session.autoCompounding ? <Icon name="check" size={12} /> : "−"}
+            </span>
+            {session.autoCompounding ? "Enabled" : "Off"}
+          </span>
+        ) : "—"}</dd>
         <dt>Active strategy</dt>
-        <dd>{paper ? (desk?.strategy ?? "—") : "Screening only"}</dd>
+        <dd>{desk?.strategy ?? "—"}</dd>
         <dt>Anti-rug gate</dt>
         <dd>
           <Badge tone="good">REQUIRED</Badge>
@@ -467,12 +455,20 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
             ? "$" + amount(desk.feeReserve)
             : money(session?.feeReserveUsd)}
         </dd>
-        {paper && desk?.growth && (
+        {desk?.growth && (
           <>
             <dt>Settled equity / milestone</dt>
             <dd>${amount(desk.growth.settledEquity)} / ${amount(desk.growth.milestone)}</dd>
-            <dt>Next Paper entry size</dt>
+            <dt>Next simulated entry</dt>
             <dd>{amount(desk.growth.nextEntry)} USDC</dd>
+            {desk.growth.modelPerformance && (
+              <>
+                <dt>AR-S2 forward trades</dt>
+                <dd>{desk.growth.modelPerformance.open} open · {desk.growth.modelPerformance.closed} closed</dd>
+                <dt>AR-S2 realized net</dt>
+                <dd>{amount(desk.growth.modelPerformance.net)} USDC · {desk.growth.modelPerformance.wins} wins</dd>
+              </>
+            )}
             <dt>Closed in target range / above</dt>
             <dd>{desk.growth.positionsAtTarget} / {desk.growth.positionsAboveTarget} · {desk.growth.closedPositions} closed</dd>
           </>
@@ -489,7 +485,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
       <Note>
         {paper
           ? "Paper capital belongs to this session."
-          : "Live Market reads public market data."}
+          : "Live Market compounds its own virtual balance."}
       </Note>
     </Card>
   );
@@ -521,7 +517,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
               : compact.format(snap.liquidityUsd)}
           </dd>
           <dt>24h change</dt>
-          <dd>{snap?.change24h == null ? "—" : snap.change24h + "%"}</dd>
+          <dd>{snap?.change24h == null ? "—" : decimal.format(snap.change24h) + "%"}</dd>
           <dt>Observed at</dt>
           <dd>{time(snap?.observedAt)}</dd>
         </dl>
@@ -565,10 +561,10 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
       case "auto-trade":
         return (
           <>
+            {metrics}
             {engine}
             <Screener clock={clock} pushed={paperDesk.scanner} streaming={paperDesk.connection === "Streaming"} />
-            {metrics}
-            <div className="grid gtrade stack">
+            <div className="grid gtrade stack portfolio-panels">
               {chart}
               {controls}
             </div>
@@ -603,14 +599,14 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
             <div className="tablewrap"><table>
               <thead><tr>{["Policy", "Entry decision", "Net TP / SL", "Max hold", "Workspace"].map(title => <th key={title}>{title}</th>)}</tr></thead>
               <tbody>{paperStrategies.map(policy => <tr key={policy}>
-                <td>{policy}</td><td>{policy === paperStrategies[0] ? "Baseline score ≥85" : "Calibrated model BUY"}</td>
-                <td>{paper && desk?.growth && policy === paperStrategies[1] ? "$5–$10 net / −2%" : "+3% / −2%"}</td>
-                <td>{paper && desk?.growth && policy === paperStrategies[1] ? "90 min" : "180 s"}</td>
-                <td><Badge tone={paper && desk?.strategy === policy ? "good" : ""}>{!paper ? "Observation" : !desk ? "Loading…" : desk.strategy === policy ? "Selected" : "Available"}</Badge></td>
+                <td>{policy}</td><td>{policy === paperStrategies[0] ? "Baseline score ≥85" : policy === paperStrategies[1] ? "Calibrated model BUY" : "Eligible simulation sample"}</td>
+                <td>{desk?.growth && policy === paperStrategies[1] ? "$5–$10 net / −2%" : "+3% / −2%"}</td>
+                <td>{desk?.growth && policy === paperStrategies[1] ? "90 min" : "180 s"}</td>
+                <td><Badge tone={desk?.strategy === policy ? "good" : ""}>{!desk ? "Loading…" : desk.strategy === policy ? "Selected" : "Available"}</Badge></td>
               </tr>)}</tbody>
             </table></div>
-            <Note>Both policies require an AR-Shield PASS and a fresh executable quote.</Note>
-            {paper && <ButtonLink href={menuHref("auto-trade", mode)}>Select Paper strategy</ButtonLink>}
+            <Note>AR-Sample collects outcomes with virtual capital. Each fill requires fresh buy and reverse quotes.</Note>
+            <ButtonLink href={menuHref("auto-trade", mode)}>Select strategy</ButtonLink>
           </Card>
         );
       case "token-intelligence":
@@ -667,7 +663,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
           description={
             menu === "auto-trade"
               ? "Deterministic token screening · Solana spot · " +
-                (paper ? "paper session" : "live market observation")
+                (paper ? "paper session" : "live market simulation")
               : undefined
           }
         />
@@ -680,7 +676,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
           </Button>
         </div>
       )}
-      {paper && paperDesk.notice && (
+      {paperDesk.notice && (
         <p role="status" className="notice">
           {paperDesk.notice}
         </p>

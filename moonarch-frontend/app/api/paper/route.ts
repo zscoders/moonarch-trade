@@ -39,7 +39,7 @@ export async function POST(req: Request) {
     return Response.json({ code: "LOCAL_OPERATOR_REQUIRED" }, { status: 403 });
   try {
     const b = await req.json();
-    if (b.mode !== "PAPER" || !(await selected(b.mode, b.sessionId)))
+    if (!(await selected(b.mode, b.sessionId)))
       return Response.json({ code: "READ_ONLY" }, { status: 403 });
     const key = await capability();
     if (!key) return unavailable();

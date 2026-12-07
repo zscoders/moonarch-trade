@@ -171,7 +171,7 @@ func TestPaperCycleRecovery(t *testing.T) {
 		t.Helper()
 		check(s.DB.Close())
 		s = Store{open()}
-		check(s.AuditPaper(ctx, true))
+		check(paperSimulator(t, s).AuditPaper(ctx, true))
 	}
 	defer func() { s.DB.Close() }()
 	state := func(want string) {
@@ -184,8 +184,8 @@ func TestPaperCycleRecovery(t *testing.T) {
 	}
 	session, err := s.Session(ctx, "PAPER")
 	check(err)
-	check(s.AuditPaper(ctx, true))
-	check(s.exitTick(ctx, CycleQuote{}))
+	check(paperSimulator(t, s).AuditPaper(ctx, true))
+	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{}))
 	cmd := PaperCommand{Session: session.ID, Key: "a73d4111-d6fe-4578-941d-053675ad696a", Action: "resume", Expected: 1}
 	check(s.Command(ctx, cmd))
 	check(s.Command(ctx, cmd))
@@ -193,7 +193,7 @@ func TestPaperCycleRecovery(t *testing.T) {
 	var workers sync.WaitGroup
 	for range 2 {
 		workers.Go(func() {
-			if err := s.entry(ctx, CycleQuote{}); err != nil {
+			if err := paperSimulator(t, s).entry(ctx, CycleQuote{}); err != nil {
 				t.Error(err)
 			}
 		})
@@ -201,10 +201,10 @@ func TestPaperCycleRecovery(t *testing.T) {
 	workers.Wait()
 	state("BUY_PENDING")
 	restart()
-	check(s.exitTick(ctx, CycleQuote{}))
+	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{}))
 	state("OPEN")
 	restart()
-	check(s.exitTick(ctx, CycleQuote{unavailable: true}))
+	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{unavailable: true}))
 	state("STRANDED")
 	restart()
 	snap, err := s.Portfolio(ctx, session.ID)
@@ -214,16 +214,16 @@ func TestPaperCycleRecovery(t *testing.T) {
 	}
 	_, err = s.DB.ExecContext(ctx, "UPDATE paper_positions SET next_check=now()")
 	check(err)
-	check(s.exitTick(ctx, CycleQuote{expired: true}))
+	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{expired: true}))
 	state("STRANDED")
 	_, err = s.DB.ExecContext(ctx, "UPDATE paper_positions SET next_check=now()")
 	check(err)
-	check(s.exitTick(ctx, CycleQuote{positive: true}))
+	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{positive: true}))
 	state("EXIT_PENDING")
 	restart()
 	for range 3 {
 		workers.Go(func() {
-			if err := s.exitTick(ctx, CycleQuote{}); err != nil {
+			if err := paperSimulator(t, s).exitTick(ctx, CycleQuote{}); err != nil {
 				t.Error(err)
 			}
 		})
@@ -231,7 +231,7 @@ func TestPaperCycleRecovery(t *testing.T) {
 	workers.Wait()
 	state("CLOSED")
 	restart()
-	check(s.AuditPaper(ctx, false))
+	check(paperSimulator(t, s).AuditPaper(ctx, false))
 	snap, err = s.Portfolio(ctx, session.ID)
 	check(err)
 	if snap.Fault != "" || snap.Active != 0 || snap.Closed != 1 || *snap.Equity != "30048000" || *snap.Realized != "48000" || *snap.Expenses != "2000" {
@@ -252,7 +252,7 @@ func TestPaperCycleRecovery(t *testing.T) {
 		t.Fatal("closed trade missing from history")
 	}
 	id := SeedPaperCandidate(t, s, ctx)
-	check(s.entry(ctx, CycleQuote{}))
+	check(paperSimulator(t, s).entry(ctx, CycleQuote{}))
 	var reason string
 	check(s.DB.QueryRowContext(ctx, "SELECT reason FROM paper_decisions WHERE screen_id=$1", id).Scan(&reason))
 	if reason != "SIGNAL_ALREADY_TRADED" {
@@ -261,7 +261,7 @@ func TestPaperCycleRecovery(t *testing.T) {
 	// A transfer between accounts still balances overall. Check the individual allocations.
 	_, err = s.DB.ExecContext(ctx, "UPDATE paper_ledger SET cash_delta=cash_delta-1,reserve_delta=reserve_delta+1 WHERE side='SELL'")
 	check(err)
-	check(s.AuditPaper(ctx, true))
+	check(paperSimulator(t, s).AuditPaper(ctx, true))
 	snap, err = s.Portfolio(ctx, session.ID)
 	check(err)
 	if snap.Fault != "LEDGER_MISMATCH" || snap.State != "PAUSED" {
@@ -271,7 +271,7 @@ func TestPaperCycleRecovery(t *testing.T) {
 	check(err)
 	other, err := s.Portfolio(ctx, shadow.ID)
 	check(err)
-	if other.Equity != nil || other.Closed != 0 || string(other.Ledger) != "[]" {
+	if other.Equity == nil || *other.Equity != "30000000" || other.Closed != 0 || string(other.Ledger) != "[]" {
 		t.Fatal("shadow isolation")
 	}
 }

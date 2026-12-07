@@ -1,11 +1,45 @@
 package httpapi
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"testing"
 
 	"moonarch-backend/internal/workspace"
 )
+
+func TestPortfolioStreamSnapshotAndUpdates(t *testing.T) {
+	first := workspace.Portfolio{Sequence: 7, History: json.RawMessage(`[{"price":"30"}]`),
+		Rows: json.RawMessage(`[{"id":"1"}]`), Decisions: json.RawMessage("[]"),
+		Ledger: json.RawMessage("[]"), Recent: json.RawMessage("[]")}
+	next := first
+	next.Rows = json.RawMessage("[]")
+	frame := portfolioFrame(next, &first)
+	raw, err := json.Marshal(frame["payload"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var patch map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &patch); err != nil {
+		t.Fatal(err)
+	}
+	if frame["type"] != "portfolio.update" || string(patch["rows"]) != "[]" {
+		t.Fatal("update must carry the cleared rows")
+	}
+	for _, field := range []string{"recent", "decisions", "history", "ledger"} {
+		if _, exists := patch[field]; exists {
+			t.Fatalf("unchanged %s sent in update", field)
+		}
+	}
+	next.Sequence++
+	for _, previous := range []*workspace.Portfolio{nil, &first} {
+		frame = portfolioFrame(next, previous)
+		p := frame["payload"].(workspace.Portfolio)
+		if frame["type"] != "portfolio.snapshot" || string(p.History) != string(first.History) || string(p.Rows) != "[]" {
+			t.Fatal("new connection or sequence requires a full snapshot")
+		}
+	}
+}
 
 func TestModeAndMethodBoundary(t *testing.T) {
 	app := New(workspace.Store{})

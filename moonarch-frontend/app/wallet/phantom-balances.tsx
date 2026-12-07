@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import type { Mode } from "../navigation";
 import { Badge, Button, Card, CardHeader, Note } from "../ui/components";
+import { displayUnits } from "../ui/numbers";
 
 type Holding = {
   mint: string;
@@ -23,12 +24,6 @@ const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "U
 function usd(value: number | null) {
   if (value === null) return "—";
   return value > 0 && value < 0.01 ? "<$0.01" : dollars.format(value);
-}
-function quantity({ balanceRaw, decimals }: Holding) {
-  const digits = balanceRaw.padStart(decimals + 1, "0");
-  if (!decimals) return digits;
-  const fraction = digits.slice(-decimals).replace(/0+$/, "");
-  return digits.slice(0, -decimals) + (fraction ? "." + fraction : "");
 }
 type Props = { mode: Mode; address: string };
 export function PhantomBalances(props: Props) {
@@ -82,7 +77,7 @@ function BalancePage({ mode, address, page, changePage, reload }: Props & {
             <tbody>{data.holdings.map(h => (
               <tr key={h.mint}>
                 <td title={h.mint}>{h.symbol || h.mint.slice(0, 6) + "…" + h.mint.slice(-4)}</td>
-                <td>{quantity(h)}</td>
+                <td>{displayUnits(h.balanceRaw, h.decimals)}</td>
                 <td>{h.usdValue === null ? "Price unavailable" : usd(h.usdValue)}</td>
               </tr>
             ))}</tbody>

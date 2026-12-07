@@ -1,8 +1,8 @@
 import copy
 import os
 import unittest
-from experiment import evaluate, entry_coverage
-from models import available, predictions
+from experiment import evaluate, entry_coverage, model_decisions
+from models import available, fit, predictions
 from replay import dataset, simulate, stamp
 
 
@@ -63,6 +63,10 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(entry_coverage([row], 1195), (1, 0))
         row["shield"] = "BLOCK"
         self.assertEqual(entry_coverage([row], 1195), (0, 0))
+        row["simulationEligible"] = True
+        self.assertEqual(entry_coverage([row], 1195), (1, 0))
+        row["verified"] = False
+        self.assertEqual(entry_coverage([row], 1195), (0, 0))
 
     def test_missing_evidence(self):
         r=screen(0, 1000)
@@ -71,6 +75,36 @@ class ReplayTests(unittest.TestCase):
         report,model=evaluate([])
         self.assertEqual(report["status"],"COLLECTING")
         self.assertIsNone(model)
+
+    def test_trial_learns_from_prior_probes_and_only_executes_eligible_screens(self):
+        rows = dataset([screen(i, 20_000 + 250*i) for i in range(96)])
+        for r in rows:
+            r["entryGate"] = False
+            r["features"].update(maxImpactBps=60, roundTripCostBps=80)
+        model = fit(rows[:60], rows[60:80], rows[60]["start"], rows[80]["start"])
+        self.assertEqual(model["eligibleTraining"], 0)
+        self.assertEqual(model["paperTrial"]["probes"], 60)
+        test = rows[80:]
+        self.assertTrue(all(p["action"] == "WAIT" for p in predictions(model, test)))
+        for r in test:
+            r["entryGate"] = True
+        results = predictions(model, test)
+        self.assertEqual({p["action"] for p in results}, {"BUY", "WAIT"})
+        self.assertTrue(all(p["reason"] == "PAPER_MODEL_TRIAL" for p in results if p["action"] == "BUY"))
+        self.assertEqual(results[0]["action"], "BUY")
+        self.assertEqual(results[-1], predictions(model, test[-1:], context=test[:-1])[0])
+        self.assertGreaterEqual(results[-1]["trialPeerMints"], 3)
+        for r in test[1:]:
+            r["features"]["momentum_m5"] = -900
+        self.assertEqual(results[0], predictions(model, test)[0])
+        test[0]["net"] = None
+        stats = model_decisions(test, results)
+        self.assertEqual(stats["censored"], 1)
+        self.assertEqual(stats["resolved"] + 1, stats["buy"])
+        test[0]["features"]["roundTripCostBps"] = 151
+        self.assertEqual(predictions(model, test[:1])[0]["reason"], "OUTSIDE_TRAINING_SUPPORT")
+        test[0]["verified"] = False
+        self.assertEqual(predictions(model, test[:1])[0]["action"], "BLOCK")
 
 
 class PaperInferenceTests(unittest.TestCase):
