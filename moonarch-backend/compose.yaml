@@ -1,0 +1,98 @@
+name: moonarch-foundation
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: moonarch
+      POSTGRES_DB: moonarch
+      POSTGRES_HOST_AUTH_METHOD: trust
+    networks: [storage]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "moonarch", "-d", "moonarch"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  api:
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes: [control:/var/lib/moonarch-control]
+    networks: [storage, terminal]
+    environment:
+      DATABASE_URL: postgres://moonarch@db/moonarch?sslmode=disable
+      MOONARCH_CONTROL_TOKEN_FILE: /var/lib/moonarch-control/key
+      MOONARCH_LISTEN: 0.0.0.0:8180
+      MOONARCH_SCREEN_INTERVAL: ${MOONARCH_SCREEN_INTERVAL:-5s}
+      HELIUS_API_KEY: ${HELIUS_API_KEY:-}
+      MOONARCH_SOLANA_RPC_URL: ${MOONARCH_SOLANA_RPC_URL:-}
+      JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+      MOONARCH_LIVE_ENABLED: "false"
+      MOONARCH_PRIVATE_RPC: ${MOONARCH_PRIVATE_RPC:-}
+      MOONARCH_PRIVATE_GENESIS: ${MOONARCH_PRIVATE_GENESIS:-}
+      MOONARCH_PRIVATE_PAYER: ${MOONARCH_PRIVATE_PAYER:-}
+    ports: ["127.0.0.1:${MOONARCH_API_PORT:-8180}:8180"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8180/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+  research:
+    build:
+      context: .
+      dockerfile: services/research/Dockerfile
+    command: [watch]
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [storage]
+    environment:
+      DATABASE_URL: postgres://moonarch@db/moonarch?sslmode=disable
+    cpus: 1
+    mem_limit: 768m
+  research-observer:
+    build: .
+    entrypoint: ["/usr/local/bin/research-observe"]
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [storage, terminal]
+    environment:
+      DATABASE_URL: postgres://moonarch@db/moonarch?sslmode=disable
+      JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+    cpus: 0.5
+    mem_limit: 96m
+  qualification:
+    profiles: [qualification]
+    build: ./services/qualification
+    command: ["soak", "--db", "/evidence/${MOONARCH_QUALIFICATION_RUN:-phase6}.sqlite3"]
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [terminal]
+    volumes: [qualification-evidence:/evidence]
+    restart: on-failure
+    read_only: true
+    cap_drop: [ALL]
+    cpus: 0.25
+    mem_limit: 64m
+  web:
+    build: ../moonarch-frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    volumes: [control:/var/lib/moonarch-control:ro]
+    networks: [terminal]
+    environment:
+      MOONARCH_CONTROL_TOKEN_FILE: /var/lib/moonarch-control/key
+      MOONARCH_API_URL: http://api:8180
+    ports: ["127.0.0.1:${MOONARCH_WEB_PORT:-3100}:3000"]
+networks:
+  storage:
+    internal: true
+  terminal: {}
+volumes:
+  pgdata: {}
+  control: {}
+  qualification-evidence: {}

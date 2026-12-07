@@ -1,0 +1,110 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"moonarch-backend/internal/httpapi"
+	"moonarch-backend/internal/market"
+	"moonarch-backend/internal/workspace"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("API stopped", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	if setting := os.Getenv("MOONARCH_LIVE_ENABLED"); setting != "" && setting != "false" {
+		return errors.New("this build requires live execution disabled")
+	}
+	screenInterval := 5 * time.Second
+	if value := os.Getenv("MOONARCH_SCREEN_INTERVAL"); value != "" {
+		var err error
+		screenInterval, err = time.ParseDuration(value)
+		if err != nil || screenInterval < 5*time.Second {
+			return errors.New("MOONARCH_SCREEN_INTERVAL requires a duration of at least 5s")
+		}
+	}
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		return errors.New("DATABASE_URL required")
+	}
+	db, err := sql.Open("pgx", url)
+	if err != nil {
+		return errors.New("invalid database configuration")
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(8)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	setup, cancel := context.WithTimeout(ctx, 30*time.Second)
+	err = workspace.Migrate(setup, db)
+	cancel()
+	if err != nil {
+		return errors.New("database initialization failed; check database availability and schema permissions")
+	}
+	store := workspace.Store{DB: db}
+	key, err := controlKey()
+	if err != nil {
+		return err
+	}
+	if err = store.AuditPaper(ctx, true); err != nil {
+		return err
+	}
+	server := httpapi.New(store, key)
+	addr := os.Getenv("MOONARCH_LISTEN")
+	if addr == "" {
+		addr = "127.0.0.1:8180"
+	}
+	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	solana, err := market.NewSolana(client, os.Getenv("MOONARCH_SOLANA_RPC_URL"))
+	if err != nil {
+		return err
+	}
+	reader := market.Reader{Client: client}
+	jupiter := market.Jupiter{Client: client, APIKey: os.Getenv("JUPITER_API_KEY")}
+	wake := make(chan struct{}, 1)
+	var workers sync.WaitGroup
+	workers.Go(func() { store.RunExits(ctx, jupiter) })
+	workers.Go(func() { store.Watch(ctx) })
+	workers.Go(func() { store.RunEntries(ctx, jupiter) })
+	shieldRPC, err := market.NewSolana(client, os.Getenv("MOONARCH_SOLANA_RPC_URL"))
+	if err != nil {
+		return err
+	}
+	workers.Go(func() {
+		store.Screen(ctx, market.Screener{Solana: shieldRPC, Jupiter: jupiter, HeliusKey: os.Getenv("HELIUS_API_KEY"), KnownHolders: store.KnownHolderAccounts}, screenInterval)
+	})
+	workers.Go(func() { solana.Listen(ctx, wake) })
+	for _, source := range []market.Source{
+		{Name: "dex", Interval: market.Interval, Read: reader.SnapshotBatch},
+		{Name: "discovery", Interval: 15 * time.Second, Read: jupiter.Discover},
+		{Name: "solana", Interval: 12 * time.Second, Wake: wake, Read: solana.Read},
+		{Name: "jupiter", Interval: market.Interval, Read: jupiter.Read},
+	} {
+		workers.Go(func() { store.Poll(ctx, source) })
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.Listen(addr) }()
+	slog.Info("foundation API starting", "listen", addr)
+	select {
+	case err = <-done:
+		stop()
+	case <-ctx.Done():
+		err = server.ShutdownWithTimeout(5 * time.Second)
+	}
+	workers.Wait()
+	return err
+}

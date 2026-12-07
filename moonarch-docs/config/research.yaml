@@ -1,0 +1,102 @@
+# Illustrative, not validated. Percent fields are percentage points, bps explicitly named.
+mode: PAPER
+live_enabled: false
+chain: solana
+reporting_currency: USD
+settlement_assets: [SOL, USDC]
+initial_capital_usd: 30
+capital:
+  external_reserve_usd: 20
+  active_usd: 8
+  fee_reserve_usd: 2
+  auto_refill: false
+  profit_allocation_pct: {compound: 70, reserve: 20, fees: 10}
+entry:
+  min_token_age_minutes: 30
+  liquidity_floor_usd: {min: 20000, fraction_of_market_cap: 0.10, max: 100000, unknown_or_outside_target: 100000}
+  min_market_cap_usd: 100000
+  max_market_cap_usd: 50000000
+  min_organic_score: 60
+  min_qualified_holders: 300
+  max_dev_cluster_pct: 5
+  max_top10_adjusted_pct: 25
+  min_organic_buy_ratio_pct: 60
+  max_round_trip_cost_bps: 150
+  max_price_impact_bps: 50
+  max_calibrated_rug_probability: 0.01
+  min_calibrated_win_probability: 0.75
+  min_expected_net_return_pct: 1
+  require_all_security_checks: true
+risk:
+  max_open_positions: 1
+  max_position_pct_total_nav: 5
+  max_total_exposure_pct_total_nav: 10
+  max_daily_loss_pct: 3
+  max_drawdown_pct: 10
+  max_consecutive_losses: 3
+  max_slippage_bps: 100
+  allow_leverage: false
+  allow_martingale: false
+  allow_risk_override: false
+  require_fresh_quote: true
+  max_quote_age_ms: 2000
+exit:
+  default: full_position
+  variants:
+    micro: {tp_net_pct: 3, sl_net_pct: 2, max_hold_seconds: 180}
+    quick: {tp_net_pct: 5, sl_net_pct: 3, max_hold_seconds: 600}
+    momentum: {tp_net_pct: 8, sl_net_pct: 4, max_hold_seconds: 1200}
+    extended: {tp_net_pct: 12, sl_net_pct: 6, max_hold_seconds: 2700}
+adaptation:
+  enabled: true
+  approved_policy_only: true
+  live_exploration: false
+  model_promotion: human_approved
+  forced_trade_count: null
+  forced_profit_target: null
+
+# Forward virtual portfolio using AR-S2's micro entry signal. The training
+# profile above and its one-USDC replay archive keep their historical meaning.
+paper_growth:
+  profile: paper-growth/1
+  entry_min_usdc: 5
+  entry_max_usdc: 7.5
+  entry_increment_pct_of_positive_realized_pnl: 10
+  aggregate_entry_cost_pct_settled_nav_max: 30
+  slot_cap: {initial: 1, at_100_usdc_settled: 6}
+  profit_targets_net_usdc: [5, 10]
+  stop_loss_pct_of_entry_including_buy_fee: 2
+  protected_fraction_of_peak_profit_after_5: 0.80
+  max_hold_minutes: 90
+  reserve_auto_refill: false
+
+# Proposed runtime tuning; no server upgrade implied.
+portfolio_stream:
+  update_ms: 1000
+  websocket_coalesce_ms: 250
+  history_snapshot_ms: 15000
+  mark_and_executable_separate: true
+  resnapshot_on_gap: true
+ai:
+  local_inference: true
+  cloud_llm_enabled: false
+  provider_model: null
+  require_verified_rate_card: true
+  daily_budget_usd: 0.20
+  monthly_budget_usd: 5.00
+  max_daily_requests: 500
+  max_input_tokens: 1500
+  max_billed_output_tokens: 300
+  cache_ttl_seconds: 300
+  reserve_cost_before_request: true
+  independent_exit_path: true
+performance:
+  worker_caps: {discovery: 32, security: 16, inference: 8, buy: 4, sell: 8, emergency: 4, reconciliation: 8}
+  timeouts_ms: {redis: 100, database: 500, inference: 200, market_api: 1500, quote: 1500, signer: 1000}
+  bounded_queues: true
+  reserve_exit_quota: true
+  pause_entries_on_overload: true
+  isolate_training: true
+  watchdog_interval_ms: 1000
+  short_job_progress_threshold_ms: 5000
+  restore_and_reconcile_before_entry: true

@@ -1,0 +1,198 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/gofiber/fiber/v3"
+	"github.com/google/uuid"
+	"moonarch-backend/internal/execution"
+	"moonarch-backend/internal/market"
+	"moonarch-backend/internal/shield"
+	"moonarch-backend/internal/workspace"
+)
+
+type walletInput struct{ Action, Address, ID, Signature, Mode string }
+
+func shadowAddress(ctx context.Context, db *sql.DB) (string, error) {
+	var address string
+	err := db.QueryRowContext(ctx, "SELECT address FROM shadow_wallet WHERE singleton").Scan(&address)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return address, err
+	}
+	public, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", err
+	}
+	_, err = db.ExecContext(ctx, "INSERT INTO shadow_wallet VALUES(true,$1) ON CONFLICT DO NOTHING", shield.PublicKey(public))
+	if err != nil {
+		return "", err
+	}
+	err = db.QueryRowContext(ctx, "SELECT address FROM shadow_wallet WHERE singleton").Scan(&address)
+	return address, err
+}
+func walletRoutes(app *fiber.App, s workspace.Store, key string) {
+	group := app.Group("/v1/wallet", func(c fiber.Ctx) error {
+		if !tokenOK(c.Get("X-Moonarch-Control"), key) || !workspace.WalletOrigin(c.Get("X-Wallet-Origin")) {
+			return c.SendStatus(403)
+		}
+		return c.Next()
+	})
+	group.Get("/balances", func(c fiber.Ctx) error {
+		if mode := c.Query("mode"); mode != "PAPER" && mode != "SHADOW" {
+			return c.SendStatus(403)
+		}
+		page, err := strconv.Atoi(c.Query("page", "1"))
+		if err != nil || page < 1 || page > 2147483647 {
+			return c.SendStatus(400)
+		}
+		ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
+		defer cancel()
+		address, err := s.Identity(ctx, c.Get("X-Wallet-Origin"), c.Get("X-Wallet-Session"))
+		if err != nil {
+			return unavailable(c)
+		}
+		if address == "" {
+			return c.SendStatus(401)
+		}
+		balances, err := market.ReadWalletBalances(ctx, address, os.Getenv("HELIUS_API_KEY"), page)
+		if err != nil {
+			return unavailable(c)
+		}
+		return c.JSON(balances)
+	})
+	group.Get("", func(c fiber.Ctx) error {
+		ctx, cancel := context.WithTimeout(c.Context(), 3*time.Second)
+		defer cancel()
+		address, err := s.Identity(ctx, c.Get("X-Wallet-Origin"), c.Get("X-Wallet-Session"))
+		if err != nil {
+			return unavailable(c)
+		}
+		watch, err := shadowAddress(ctx, s.DB)
+		if err != nil {
+			return unavailable(c)
+		}
+		var preview *execution.Preview
+		if c.Query("mode") == "SHADOW" {
+			var p execution.Preview
+			err = s.DB.QueryRowContext(ctx, `SELECT CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'INTERRUPTED' ELSE status END,
+CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'PREVIEW_INTERRUPTED' ELSE reason END,request_id,message_hash,min_out,version FROM shadow_orders ORDER BY created_at DESC LIMIT 1`).Scan(&p.Status, &p.Reason, &p.Request, &p.Hash, &p.Minimum, &p.Format)
+			if err == nil {
+				preview = &p
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return unavailable(c)
+			}
+		} else if c.Query("mode") != "PAPER" {
+			return c.SendStatus(403)
+		}
+		recent := make([]fiber.Map, 0, 5)
+		rows, err := s.DB.QueryContext(ctx, `SELECT i.id::text,i.state,i.signature,r.input_spent::text,r.output_received::text,r.fee_lamports::text FROM local_execution i LEFT JOIN local_execution_receipts r ON r.intent=i.id ORDER BY i.created_at DESC LIMIT 5`)
+		if err != nil {
+			return unavailable(c)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, state, sig string
+			var spent, out, fee *string
+			if err = rows.Scan(&id, &state, &sig, &spent, &out, &fee); err != nil {
+				return unavailable(c)
+			}
+			recent = append(recent, fiber.Map{"id": id, "state": state, "signature": sig, "spent": spent, "received": out, "fee": fee})
+		}
+		if err = rows.Err(); err != nil {
+			return unavailable(c)
+		}
+		var deposit *execution.DepositBalance
+		depositState := "UNCONFIGURED"
+		if endpoint := os.Getenv("MOONARCH_PRIVATE_RPC"); endpoint != "" && address != "" {
+			balance, err := execution.PrivateDepositBalance(ctx, endpoint, os.Getenv("MOONARCH_PRIVATE_GENESIS"), os.Getenv("MOONARCH_PRIVATE_PAYER"))
+			if err == nil {
+				deposit = &balance
+				depositState = "FINALIZED"
+			} else {
+				depositState = "UNAVAILABLE"
+			}
+		}
+		return c.JSON(fiber.Map{"depositState": depositState, "privateDeposit": deposit, "address": address, "watchAddress": watch, "preview": preview, "localExecutions": recent, "mode": c.Query("mode"), "policy": execution.Version})
+	})
+	group.Post("", func(c fiber.Ctx) error {
+		ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
+		defer cancel()
+		var v walletInput
+		if c.Bind().JSON(&v) != nil {
+			return c.SendStatus(400)
+		}
+		origin := c.Get("X-Wallet-Origin")
+		if v.Mode != "PAPER" && v.Mode != "SHADOW" {
+			return c.SendStatus(403)
+		}
+		switch v.Action {
+		case "challenge":
+			challenge, err := s.Challenge(ctx, origin, v.Address)
+			if errors.Is(err, workspace.ErrIdentity) {
+				return c.SendStatus(400)
+			}
+			if err != nil {
+				return unavailable(c)
+			}
+			return c.JSON(challenge)
+		case "verify":
+			sig, err := base64.StdEncoding.DecodeString(v.Signature)
+			if err != nil {
+				return c.SendStatus(400)
+			}
+			token, err := s.Login(ctx, origin, v.ID, sig)
+			if errors.Is(err, workspace.ErrIdentity) {
+				return c.Status(401).JSON(fiber.Map{"code": "LOGIN_PROOF_REJECTED"})
+			}
+			if err != nil {
+				return unavailable(c)
+			}
+			return c.JSON(fiber.Map{"session": token})
+		case "logout":
+			if err := s.Logout(ctx, origin, c.Get("X-Wallet-Session")); err != nil {
+				return unavailable(c)
+			}
+			return c.JSON(fiber.Map{"disconnected": true})
+		case "preview":
+			if v.Mode != "SHADOW" {
+				return c.SendStatus(403)
+			}
+			if _, err := uuid.Parse(v.ID); err != nil {
+				return c.SendStatus(400)
+			}
+			watch, err := shadowAddress(ctx, s.DB)
+			if err != nil {
+				return unavailable(c)
+			}
+			// Reserve the idempotency key before GET /order. Crashes leave an explicit
+			// interrupted preview, which has no signature or financial effect.
+			res, err := s.DB.ExecContext(ctx, "INSERT INTO shadow_orders(id,status,reason) VALUES($1,'PENDING','AWAITING_PROVIDER') ON CONFLICT DO NOTHING", v.ID)
+			if err != nil {
+				return unavailable(c)
+			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return unavailable(c)
+			}
+			if n == 1 {
+				p := execution.PreviewShadow(ctx, os.Getenv("JUPITER_API_KEY"), watch)
+				save, done := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+				defer done()
+				if _, err = s.DB.ExecContext(save, "UPDATE shadow_orders SET status=$2,reason=$3,request_id=$4,message_hash=$5,min_out=$6,version=$7 WHERE id=$1", v.ID, p.Status, p.Reason, p.Request, p.Hash, p.Minimum, p.Format); err != nil {
+					return unavailable(c)
+				}
+			}
+			return c.JSON(fiber.Map{"id": v.ID})
+		default:
+			return c.SendStatus(400)
+		}
+	})
+}

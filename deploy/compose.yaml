@@ -1,0 +1,85 @@
+name: moonarch-production
+x-database-client: &database-client
+  DATABASE_URL: postgres://moonarch@db:5432/moonarch?sslmode=disable
+  PGPASSWORD: ${POSTGRES_PASSWORD:?Set the production database password}
+services:
+  db:
+    image: ${DB_IMAGE:?Missing release database image}
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: moonarch
+      POSTGRES_DB: moonarch
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    networks: [storage]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "moonarch", "-d", "moonarch"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  api:
+    image: ${API_IMAGE:?Missing release API image}
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      <<: *database-client
+      MOONARCH_CONTROL_TOKEN_FILE: /var/lib/moonarch-control/key
+      MOONARCH_LISTEN: 0.0.0.0:8180
+      MOONARCH_LIVE_ENABLED: "false"
+      HELIUS_API_KEY: ${HELIUS_API_KEY:-}
+      JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+      MOONARCH_SOLANA_RPC_URL: ${MOONARCH_SOLANA_RPC_URL:-}
+      MOONARCH_SCREEN_INTERVAL: ${MOONARCH_SCREEN_INTERVAL:-5s}
+    volumes: [control:/var/lib/moonarch-control]
+    networks: [storage, terminal]
+    ports: ["127.0.0.1:8180:8180"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8180/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  research:
+    image: ${RESEARCH_IMAGE:?Missing release research image}
+    restart: unless-stopped
+    command: [watch]
+    depends_on:
+      api: {condition: service_healthy}
+    environment: *database-client
+    networks: [storage]
+    cpus: 1
+    mem_limit: 768m
+  research-observer:
+    image: ${API_IMAGE:?}
+    restart: unless-stopped
+    entrypoint: [/usr/local/bin/research-observe]
+    depends_on:
+      api: {condition: service_healthy}
+    environment:
+      <<: *database-client
+      JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+    networks: [storage, terminal]
+    cpus: 0.5
+    mem_limit: 96m
+  web:
+    image: ${WEB_IMAGE:?Missing release web image}
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+    volumes: [control:/var/lib/moonarch-control:ro]
+    networks: [terminal]
+    environment:
+      MOONARCH_API_URL: http://api:8180
+      MOONARCH_CONTROL_TOKEN_FILE: /var/lib/moonarch-control/key
+    ports: ["127.0.0.1:3100:3000"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/auto-trade').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+networks:
+  storage: {internal: true}
+  terminal: {}
+volumes:
+  pgdata: {}
+  control: {}

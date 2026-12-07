@@ -1,0 +1,295 @@
+package workspace
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"reflect"
+	"time"
+
+	"moonarch-backend/internal/shield"
+)
+
+type SecurityReader interface {
+	Capture(context.Context, shield.Candidate) shield.Evidence
+}
+
+// Legacy discovery validated identifiers before archiving the provider payload.
+// Keep malformed optional metrics on an individual blocked record.
+func decodeDiscovery(c *shield.Candidate, raw []byte) {
+	if json.Unmarshal(raw, &c.Pair) == nil {
+		return
+	}
+	var identity struct {
+		ChainID, DexID, PairAddress string
+		BaseToken, QuoteToken       shield.Token
+	}
+	_ = json.Unmarshal(raw, &identity)
+	c.Invalid = true
+	c.Pair = shield.Pair{ChainID: identity.ChainID, DexID: identity.DexID, PairAddress: identity.PairAddress, BaseToken: identity.BaseToken, QuoteToken: identity.QuoteToken}
+}
+
+// Work is selected from the Phase 1 archive. Competing readers may overlap;
+// the previous snapshot ID makes committing the same refresh idempotent.
+func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, error) {
+	var c shield.Candidate
+	var raw []byte
+	var prev int64
+	var oldSlot uint64
+	var oldSupply string
+	var oldTime sql.NullTime
+	err := s.DB.QueryRowContext(ctx, `SELECT e.sequence,e.observed_at,e.payload,coalesce(p.id,0),p.observed_at,coalesce((p.evidence#>>'{chain,slot}')::bigint,0),
+ coalesce(p.evidence#>>array['chain','values',e.payload#>>'{baseToken,address}','data','parsed','info','supply'],'')
+ FROM market_events e LEFT JOIN research_rescreen_requests req ON req.discovery=e.sequence
+ LEFT JOIN LATERAL (
+    SELECT max(last_flow_observation) AS last_flow_observation FROM discovery_cohorts
+    WHERE discovery=e.sequence AND cohort IN ('organic_flow','jupiter_trending_5m')
+ ) flow ON true
+ LEFT JOIN LATERAL (SELECT id,observed_at,evidence,rule_version FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5) ORDER BY id DESC LIMIT 1) p ON true
+ WHERE e.kind='pool.discovered' AND e.source='discovery' AND (p.id IS NULL OR p.rule_version<>$1 OR p.id<=req.after_screen OR p.observed_at<now()-interval '5 minutes')
+ ORDER BY EXISTS(SELECT 1 FROM paper_positions pos WHERE pos.discovery=e.sequence AND pos.state<>'CLOSED') DESC,
+ (req.discovery IS NOT NULL AND coalesce(p.id,0)<=req.after_screen) DESC,
+ (CASE WHEN jsonb_typeof(e.payload->'marketCap')='number' THEN
+  CASE coalesce((SELECT max(id) FROM token_security_snapshots),0)%8
+   WHEN 1 THEN (e.payload->>'marketCap')::numeric>=100000 AND (e.payload->>'marketCap')::numeric<1000000
+   WHEN 5 THEN (e.payload->>'marketCap')::numeric>=100000 AND (e.payload->>'marketCap')::numeric<1000000
+   WHEN 3 THEN (e.payload->>'marketCap')::numeric BETWEEN 1000000 AND 50000000
+   ELSE false END ELSE false END) DESC,
+ (coalesce((SELECT max(id) FROM token_security_snapshots),0)%8 IN (0,2,4) AND flow.last_flow_observation IS NOT NULL
+  AND flow.last_flow_observation > coalesce(p.observed_at,'-infinity'::timestamptz)
+  AND flow.last_flow_observation BETWEEN now()-interval '5 minutes' AND now()) DESC,
+ (coalesce((SELECT max(id) FROM token_security_snapshots),0)%2=1 AND e.payload->>'dexId' IN ('pumpswap','orca')) DESC,
+ (coalesce((SELECT max(id) FROM token_security_snapshots),0)%8 IN (5,7) AND p.id IS NOT NULL) DESC,
+ p.observed_at NULLS FIRST,e.sequence LIMIT 1`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	decodeDiscovery(&c, raw)
+	if c.Invalid {
+		return true, s.saveScreen(ctx, c, shield.Evidence{DecisionAt: time.Now().UTC()}, prev)
+	}
+	readCtx, cancel := context.WithTimeout(ctx, 28*time.Second)
+	evidence := reader.Capture(readCtx, c)
+	cancel()
+	if p, ok := shield.DecodePool(evidence.Chain.Values[c.Pair.PairAddress]); ok && (p.FeeOffset != 0 || p.Boost > 0) && p.Quote == shield.WrappedSOL {
+		ref, err := s.nativeReference(ctx, evidence.DecisionAt)
+		if err != nil {
+			return false, err
+		}
+		evidence.NativeReference = ref
+	}
+	if oldTime.Valid && oldSupply != "" {
+		evidence.Prior = &shield.PriorSupply{Snapshot: prev, Slot: oldSlot, AsOf: oldTime.Time, Amount: oldSupply}
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return true, s.saveScreen(ctx, c, evidence, prev)
+}
+func (s Store) Screen(ctx context.Context, reader SecurityReader, interval time.Duration) {
+	for ctx.Err() == nil {
+		worked, err := s.screenOne(ctx, reader)
+		delay := interval
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("security worker retrying", "error", err)
+			delay = 15 * time.Second
+		}
+		if !worked {
+			delay = 15 * time.Second
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
+		}
+	}
+}
+func (s Store) saveScreen(ctx context.Context, c shield.Candidate, e shield.Evidence, prev int64) error {
+	report := shield.Evaluate(c, e)
+	evidence, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Keep published snapshot watermarks in commit order across API replicas.
+	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(64721,2)"); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report)
+ VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(discovery,rule_version,previous_id) DO NOTHING`, c.Sequence, prev, report.Mint, shield.Version, e.DecisionAt, evidence, raw)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type SecurityPage struct {
+	DiscoveryThrough int64 `json:"discoveryThrough,string"`
+	Counts           struct {
+		Scanning   int `json:"scanning"`
+		Candidates int `json:"candidates"`
+		Rejected   int `json:"rejected"`
+	} `json:"counts"`
+	Pending []shield.Candidate `json:"pending,omitempty"`
+	Recent  []shield.Report    `json:"recent,omitempty"`
+	Through int64              `json:"through,string"`
+	Next    int64              `json:"next,string"`
+	More    bool               `json:"more"`
+	Tokens  []shield.Report    `json:"tokens"`
+}
+
+func (s Store) Tokens(ctx context.Context, after int64, through, discoveryThrough *int64, limit int, verdict string) (SecurityPage, error) {
+	p := SecurityPage{Tokens: []shield.Report{}, Next: after}
+	if err := s.DB.QueryRowContext(ctx, `SELECT (SELECT coalesce(max(id),0) FROM token_security_snapshots),(SELECT coalesce(max(sequence),0) FROM market_events WHERE source='discovery' AND kind='pool.discovered')`).Scan(&p.Through, &p.DiscoveryThrough); err != nil {
+		return p, err
+	}
+	if through != nil {
+		if *through < 0 || *through > p.Through {
+			return p, ErrCursor
+		}
+		p.Through = *through
+	}
+	if discoveryThrough != nil {
+		if *discoveryThrough < 0 || *discoveryThrough > p.DiscoveryThrough {
+			return p, ErrCursor
+		}
+		p.DiscoveryThrough = *discoveryThrough
+	}
+	const latest = `WITH latest AS (SELECT DISTINCT ON(discovery) discovery,id,report FROM token_security_snapshots
+ WHERE id<=$1 AND discovery<=$2 ORDER BY discovery,id DESC) `
+	err := s.DB.QueryRowContext(ctx, latest+`SELECT
+ (SELECT count(*) FROM market_events WHERE source='discovery' AND kind='pool.discovered' AND sequence<=$2)-count(*),
+ count(*) FILTER (WHERE report->>'verdict'='PASS'),count(*) FILTER (WHERE report->>'verdict'='BLOCK') FROM latest`, p.Through, p.DiscoveryThrough).Scan(&p.Counts.Scanning, &p.Counts.Candidates, &p.Counts.Rejected)
+	if err != nil {
+		return p, err
+	}
+	var recent []byte
+	err = s.DB.QueryRowContext(ctx, latest+`SELECT coalesce(jsonb_agg(report || jsonb_build_object('snapshot',id::text) ORDER BY id DESC),'[]') FROM (SELECT id,report FROM latest ORDER BY id DESC LIMIT 4) r`, p.Through, p.DiscoveryThrough).Scan(&recent)
+	if err != nil {
+		return p, err
+	}
+	if err = json.Unmarshal(recent, &p.Recent); err != nil {
+		return p, err
+	}
+	if verdict == "PENDING" {
+		rows, err := s.DB.QueryContext(ctx, latest+`SELECT sequence,observed_at,payload FROM market_events e
+   WHERE source='discovery' AND kind='pool.discovered' AND sequence>$3 AND sequence<=$2 AND NOT EXISTS(SELECT 1 FROM latest WHERE discovery=e.sequence)
+   ORDER BY sequence LIMIT $4`, p.Through, p.DiscoveryThrough, after, limit+1)
+		if err != nil {
+			return p, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			if len(p.Pending) == limit {
+				p.More = true
+				break
+			}
+			var c shield.Candidate
+			var raw []byte
+			if err = rows.Scan(&c.Sequence, &c.ObservedAt, &raw); err != nil {
+				return p, err
+			}
+			decodeDiscovery(&c, raw)
+			p.Pending = append(p.Pending, c)
+			p.Next = c.Sequence
+		}
+		return p, rows.Err()
+	}
+	rows, err := s.DB.QueryContext(ctx, latest+`SELECT id,report FROM latest WHERE discovery>$3 AND ($4='' OR report->>'verdict'=$4) ORDER BY discovery LIMIT $5`, p.Through, p.DiscoveryThrough, after, verdict, limit+1)
+	if err != nil {
+		return p, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if len(p.Tokens) == limit {
+			p.More = true
+			break
+		}
+		var id int64
+		var raw []byte
+		var r shield.Report
+		if err := rows.Scan(&id, &raw); err != nil {
+			return p, err
+		}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			return p, err
+		}
+		r.Snapshot = id
+		p.Tokens = append(p.Tokens, r)
+		p.Next = r.Sequence
+	}
+	return p, rows.Err()
+}
+
+type SecurityDetail struct {
+	Replay    string           `json:"replay"`
+	Report    shield.Report    `json:"report"`
+	Discovery shield.Candidate `json:"discovery"`
+	Evidence  shield.Evidence  `json:"evidence"`
+}
+
+func (s Store) Token(ctx context.Context, mint string, id int64) (SecurityDetail, error) {
+	var d SecurityDetail
+	var rawPair, rawEvidence, rawReport []byte
+	err := s.DB.QueryRowContext(ctx, `SELECT p.id,e.sequence,e.observed_at,e.payload,p.evidence,p.report FROM token_security_snapshots p
+ JOIN market_events e ON e.sequence=p.discovery WHERE p.mint=$1 AND ($2::bigint=0 OR p.id=$2) ORDER BY p.id DESC LIMIT 1`,
+		mint, id).Scan(&id, &d.Discovery.Sequence, &d.Discovery.ObservedAt, &rawPair, &rawEvidence, &rawReport)
+	if err != nil {
+		return d, err
+	}
+	decodeDiscovery(&d.Discovery, rawPair)
+	if err = json.Unmarshal(rawEvidence, &d.Evidence); err != nil {
+		return d, err
+	}
+	if err = json.Unmarshal(rawReport, &d.Report); err != nil {
+		return d, err
+	}
+	d.Replay = "ARCHIVED_RULE"
+	if shield.SupportsVersion(d.Report.RuleVersion) {
+		d.Replay = "MISMATCH"
+		if reflect.DeepEqual(shield.EvaluateVersion(d.Report.RuleVersion, d.Discovery, d.Evidence), d.Report) {
+			d.Replay = "VERIFIED"
+		}
+	}
+	d.Report.Snapshot = id
+	return d, nil
+}
+
+// KnownHolderAccounts uses the latest enumerated inventory as an address index.
+// The mint and at most 99 candidate accounts fit in one atomic RPC bank read.
+func (s Store) KnownHolderAccounts(ctx context.Context, mint string) (int64, []string, error) {
+	rows, err := s.DB.QueryContext(ctx, `WITH seed AS (
+ SELECT id,evidence#>'{holders,rows}' AS holders FROM token_security_snapshots
+ WHERE mint=$1 AND rule_version IN ($2,$3,$4,$5,$6) AND evidence#>>'{holders,mode}'='complete'
+ AND evidence#>>'{holders,seedSnapshot}' IS NULL ORDER BY id DESC LIMIT 1
+)
+SELECT id,h->>'Address' FROM seed CROSS JOIN LATERAL jsonb_array_elements(holders) h
+ORDER BY (h->>'Amount')::numeric DESC,h->>'Address' LIMIT 99`, mint, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer rows.Close()
+	var seed int64
+	var keys []string
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&seed, &key); err != nil {
+			return 0, nil, err
+		}
+		keys = append(keys, key)
+	}
+	return seed, keys, rows.Err()
+}

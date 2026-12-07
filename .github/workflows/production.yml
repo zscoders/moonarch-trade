@@ -1,0 +1,95 @@
+name: Release Moonarch
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  backend:
+    uses: ./.github/workflows/backend.yml
+  frontend:
+    uses: ./.github/workflows/frontend.yml
+  publish:
+    needs: [backend, frontend]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.PRODUCTION_AUTO_DEPLOY == 'true')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      api: ${{ steps.images.outputs.api }}
+      web: ${{ steps.images.outputs.web }}
+      research: ${{ steps.images.outputs.research }}
+      db: ${{ steps.images.outputs.db }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Publish production images by digest
+        id: images
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io >/dev/null' EXIT
+          for name in api research web; do
+            context=moonarch-backend
+            file=Dockerfile
+            case "$name" in
+              research) file=services/research/Dockerfile ;;
+              web) context=moonarch-frontend ;;
+            esac
+            image="ghcr.io/${GITHUB_REPOSITORY,,}-$name"
+            docker buildx build "$context" -f "$context/$file" --platform linux/amd64 \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --tag "$image:$GITHUB_SHA" --push --metadata-file "$RUNNER_TEMP/$name.json"
+            digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$RUNNER_TEMP/$name.json")
+            echo "$name=$image@$digest" >> "$GITHUB_OUTPUT"
+          done
+          docker pull postgres:17-alpine
+          docker image inspect --format 'db={{index .RepoDigests 0}}' postgres:17-alpine >> "$GITHUB_OUTPUT"
+  deploy:
+    needs: publish
+    runs-on: ubuntu-24.04
+    environment: production
+    concurrency:
+      group: production-vps
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Activate verified release over SSH
+        env:
+          VPS_HOST: ${{ vars.VPS_HOST }}
+          VPS_USER: ${{ vars.VPS_USER }}
+          VPS_PORT: ${{ vars.VPS_PORT || '22' }}
+          SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          GH_TOKEN: ${{ github.token }}
+          API_IMAGE: ${{ needs.publish.outputs.api }}
+          WEB_IMAGE: ${{ needs.publish.outputs.web }}
+          RESEARCH_IMAGE: ${{ needs.publish.outputs.research }}
+          DB_IMAGE: ${{ needs.publish.outputs.db }}
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$VPS_PORT" =~ ^[0-9]{1,5}$ ]]
+          actor_pattern='^[a-zA-Z0-9-]+(\[bot\])?$'
+          [[ "$GITHUB_ACTOR" =~ $actor_pattern ]]
+          key="$RUNNER_TEMP/deploy-key"
+          hosts="$RUNNER_TEMP/known_hosts"
+          trap 'rm -f "$key" "$hosts"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$hosts"
+          opts=(-o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$hosts" -o ConnectTimeout=10 -i "$key")
+          server="$VPS_USER@$VPS_HOST"
+          upload=$(ssh "${opts[@]}" -p "$VPS_PORT" "$server" 'umask 077; mktemp -d /opt/moonarch/incoming.XXXXXXXX')
+          [[ "$upload" =~ ^/opt/moonarch/incoming\.[[:alnum:]]+$ ]]
+          release="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          printf 'API_IMAGE=%s\nWEB_IMAGE=%s\nRESEARCH_IMAGE=%s\nDB_IMAGE=%s\n' "$API_IMAGE" "$WEB_IMAGE" "$RESEARCH_IMAGE" "$DB_IMAGE" > "$RUNNER_TEMP/images.env"
+          scp "${opts[@]}" -P "$VPS_PORT" deploy/compose.yaml deploy/activate.sh "$RUNNER_TEMP/images.env" "$server:$upload/"
+          printf '%s' "$GH_TOKEN" | ssh "${opts[@]}" -p "$VPS_PORT" "$server" "bash '$upload/activate.sh' '$upload' '$release' '$GITHUB_ACTOR'"

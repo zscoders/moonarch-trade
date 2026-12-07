@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "moonarch.trade decision intent",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "mode",
+    "mint",
+    "action",
+    "modelVersion",
+    "configVersion",
+    "featureSnapshotId",
+    "asOf",
+    "expiresAt",
+    "securityPassed",
+    "reasons"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "mode": {
+      "enum": [
+        "BACKTEST",
+        "PAPER",
+        "SHADOW",
+        "LIVE"
+      ]
+    },
+    "mint": {
+      "type": "string",
+      "minLength": 1
+    },
+    "action": {
+      "enum": [
+        "BUY",
+        "SELL",
+        "HOLD",
+        "WAIT",
+        "BLOCK"
+      ]
+    },
+    "modelVersion": {
+      "type": "string"
+    },
+    "configVersion": {
+      "type": "string"
+    },
+    "featureSnapshotId": {
+      "type": "string"
+    },
+    "asOf": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "expiresAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "securityPassed": {
+      "type": "boolean"
+    },
+    "reasons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "probability": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "expectedNetReturn": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "rawAmount": {
+      "type": "string",
+      "pattern": "^[0-9]+$"
+    },
+    "strategy": {
+      "type": "string"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "BUY"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "rawAmount",
+          "probability",
+          "expectedNetReturn",
+          "strategy"
+        ],
+        "properties": {
+          "securityPassed": {
+            "const": true
+          },
+          "rawAmount": {
+            "pattern": "^[1-9][0-9]*$"
+          },
+          "probability": {
+            "type": "number"
+          },
+          "expectedNetReturn": {
+            "type": "number"
+          }
+        }
+      }
+    }
+  ]
+}

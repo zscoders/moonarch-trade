@@ -1,0 +1,318 @@
+package workspace
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strconv"
+	"time"
+
+	"moonarch-backend/internal/market"
+	"moonarch-backend/internal/paper"
+	"moonarch-backend/internal/shield"
+)
+
+type Quoter interface {
+	PaperQuote(context.Context, string, string, string) (shield.Quote, error)
+}
+type engineRow struct {
+	ID, State, Fault, Strategy string
+	Version                    int64
+	Heartbeat                  sql.NullTime
+}
+
+func (s Store) paperWrite(ctx context.Context, fn func(*sql.Tx, engineRow) error) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var e engineRow
+	if err = tx.QueryRowContext(ctx, "SELECT session_id,state,version,exit_heartbeat,fault,strategy FROM paper_engine FOR UPDATE").Scan(&e.ID, &e.State, &e.Version, &e.Heartbeat, &e.Fault, &e.Strategy); err != nil {
+		return err
+	}
+	if err = fn(tx, e); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func event(ctx context.Context, tx *sql.Tx, e engineRow, kind string, id int64) error {
+	_, err := tx.ExecContext(ctx, `INSERT INTO paper_events(session_id,kind,position_id,row_data,equity_units)
+ SELECT $1,$2,nullif($3::bigint,0),(SELECT payload FROM paper_strategy_positions WHERE id=$3),
+ cap.equity FROM paper_capacity cap WHERE cap.session_id=$1`, e.ID, kind, id)
+	return err
+}
+func worker(ctx context.Context, interval time.Duration, name string, fn func(context.Context) error) {
+	for ctx.Err() == nil {
+		bounded, stop := context.WithTimeout(ctx, 14*time.Second)
+		err := fn(bounded)
+		stop()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("paper worker", "worker", name, "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+	}
+}
+func (s Store) RunEntries(ctx context.Context, q Quoter) {
+	worker(ctx, time.Second, "entry", func(ctx context.Context) error { return s.entry(ctx, q) })
+}
+func (s Store) RunExits(ctx context.Context, q Quoter) {
+	s.runExitWorker(ctx, q)
+}
+func (s Store) Watch(ctx context.Context) {
+	worker(ctx, 3*time.Second, "watchdog", func(ctx context.Context) error { return s.AuditPaper(ctx, false) })
+}
+
+func (s Store) AuditPaper(ctx context.Context, start bool) error {
+	return s.paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
+		var broken bool
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM paper_positions p LEFT JOIN LATERAL
+ (SELECT count(*) FILTER(WHERE side='BUY') buys,count(*) FILTER(WHERE side='SELL') sells,
+ coalesce(sum(token_delta),0) qty,coalesce(sum(realized),0) pnl,
+ bool_or(fee_cost<>1000 OR cash_delta+reserve_delta+fee_delta<>CASE side WHEN 'BUY' THEN -p.entry_notional-1000 ELSE proceeds-1000 END
+ OR (side='BUY' AND (cash_delta<>-p.entry_notional OR fee_delta<>-1000 OR realized<>0 OR token_delta<>p.quantity))
+ OR (side='SELL' AND (proceeds<> (p.exit_quote#>>'{order,OtherAmountThreshold}')::bigint OR realized<>proceeds-p.entry_notional-2000 OR token_delta<>-p.quantity))) bad
+ FROM paper_ledger WHERE position_id=p.id) l ON true WHERE
+ p.quantity<>(p.entry_quote#>>'{order,OtherAmountThreshold}')::numeric OR
+ p.entry_notional IS DISTINCT FROM (p.entry_quote#>>'{order,InAmount}')::bigint OR coalesce(l.bad,false) OR
+ (p.state='BUY_PENDING' AND l.buys+l.sells<>0) OR
+ (p.state IN('OPEN','STRANDED','EXIT_PENDING') AND (l.buys<>1 OR l.sells<>0 OR l.qty<>p.quantity)) OR
+ (p.state='CLOSED' AND (l.buys<>1 OR l.sells<>1 OR l.qty<>0 OR p.realized IS DISTINCT FROM l.pnl)))
+ OR EXISTS(SELECT 1 FROM paper_balances WHERE cash<0 OR fees<0 OR reserve<20000000)
+ OR EXISTS(WITH totals AS (
+   SELECT id,reserve_delta,fee_delta,realized,SUM(realized) OVER (ORDER BY id) AS total
+   FROM paper_ledger WHERE side='SELL'
+ ), gains AS (
+   SELECT *,greatest(0,total-greatest(0,MAX(total) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING))) AS gain
+   FROM totals
+ ) SELECT 1 FROM gains WHERE reserve_delta<>trunc(gain/5) OR fee_delta<>trunc(gain/10)-1000)`).Scan(&broken)
+		if err != nil {
+			return err
+		}
+		fault := ""
+		if broken {
+			fault = "LEDGER_MISMATCH"
+		} else if !start && (!e.Heartbeat.Valid || time.Since(e.Heartbeat.Time) > 12*time.Second) {
+			fault = "EXIT_WORKER_OVERDUE"
+		}
+		_, err = tx.ExecContext(ctx, `UPDATE paper_engine SET fault=$1,last_audit=clock_timestamp(),
+ state=CASE WHEN $1<>'' AND state='RUNNING' THEN 'PAUSED' ELSE state END,
+ version=version+CASE WHEN fault<>$1 THEN 1 ELSE 0 END,
+ recovered_at=CASE WHEN $2 THEN clock_timestamp() ELSE recovered_at END WHERE session_id=$3`, fault, start, e.ID)
+		if err != nil {
+			return err
+		}
+		if start || fault != e.Fault {
+			return event(ctx, tx, e, "RECOVERY_AUDIT", 0)
+		}
+		return nil
+	})
+}
+
+func (s Store) buyerHistory(ctx context.Context, d SecurityDetail) (bool, error) {
+	p := d.Evidence.Pair
+	swap, ok := shield.SampleSwap(d.Evidence.Trace, p.PairAddress, p.BaseToken.Address, p.QuoteToken.Address)
+	if !ok || !swap.Buy {
+		return false, nil
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT evidence->'trace' FROM token_security_snapshots WHERE discovery=$1 AND id<$2 AND observed_at<=$3 AND evidence->'trace' IS NOT NULL ORDER BY id DESC LIMIT 256`, d.Discovery.Sequence, d.Report.Snapshot, d.Report.AsOf)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var history []shield.WalletSwap
+	for rows.Next() {
+		var data []byte
+		if err = rows.Scan(&data); err != nil {
+			return false, err
+		}
+		var t shield.Trace
+		if err = json.Unmarshal(data, &t); err != nil {
+			return false, err
+		}
+		if v, ok := shield.SampleSwap(&t, p.PairAddress, p.BaseToken.Address, p.QuoteToken.Address); ok {
+			history = append(history, v)
+		}
+	}
+	return paper.QualifiedBuyer(swap, history), rows.Err()
+}
+func (s Store) entry(ctx context.Context, q Quoter) error {
+	var id int64
+	var mint, strategy string
+	var version int64
+	var entryCost int64
+	var run, prediction, reason sql.NullString
+	// Use the newest model already available at the time of this screen. A
+	// missing prediction leaves the screen eligible for the next inference poll.
+	err := s.DB.QueryRowContext(ctx, `SELECT p.id,p.mint,e.strategy,e.version,r.run_id,
+ pred.prediction->>'action',pred.prediction->>'reason',cap.next_entry
+ FROM token_security_snapshots p CROSS JOIN paper_engine e
+ JOIN paper_capacity cap USING(session_id)
+ LEFT JOIN paper_screen_model r ON e.strategy=$2 AND r.screen_id=p.id
+ LEFT JOIN research_predictions pred ON pred.run_id=r.run_id AND pred.screen_id=p.id
+ AND pred.prediction->>'mint'=p.mint
+ WHERE e.state='RUNNING' AND e.fault='' AND e.exit_heartbeat>now()-interval '12 seconds' AND e.recovered_at IS NOT NULL AND e.last_audit>now()-interval '12 seconds'
+ AND (e.strategy<>$2 OR pred.screen_id IS NOT NULL)
+ AND p.report->>'verdict'='PASS' AND p.rule_version=$1 AND p.observed_at>=now()-interval '90 seconds'
+ AND NOT EXISTS(SELECT 1 FROM paper_decisions d WHERE d.screen_id=p.id)
+ AND NOT EXISTS(SELECT 1 FROM token_security_snapshots n WHERE n.discovery=p.discovery AND n.id>p.id)
+ AND cap.next_entry>0 AND cap.equity IS NOT NULL
+ AND NOT EXISTS(SELECT 1 FROM paper_positions pos WHERE pos.session_id=e.session_id AND pos.mint=p.mint AND pos.state<>'CLOSED')
+ ORDER BY p.id DESC LIMIT 1`, shield.Version, paper.CandidatePolicy).Scan(&id, &mint, &strategy, &version, &run, &prediction, &reason, &entryCost)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	d, err := s.Token(ctx, mint, id)
+	if err != nil {
+		return err
+	}
+	smart, err := s.buyerHistory(ctx, d)
+	if err != nil {
+		return err
+	}
+	decision := paper.Assess(d.Report, d.Evidence, smart, time.Now().UTC())
+	if d.Replay != "VERIFIED" {
+		decision.Reason = "REPLAY_UNVERIFIED"
+	}
+	if strategy == paper.CandidatePolicy && (decision.Reason == "QUALIFIED" || decision.Reason == "SCORE_BELOW_85") {
+		// The candidate model has its own BUY decision. Enforce the same recorded
+		// entry probe and fresh execution checks used by the experiment.
+		_, pairEligible := screeningProbe(d.Evidence, mint)
+		switch {
+		case !pairEligible:
+			decision.Reason = "ENTRY_GATE"
+		case prediction.String == "BUY" && reason.String == "QUALIFIED":
+			decision.Reason = "QUALIFIED"
+		case (prediction.String == "WAIT" || prediction.String == "BLOCK") && reason.String != "" && reason.String != "QUALIFIED":
+			decision.Reason = reason.String
+		default:
+			decision.Reason = "INVALID_PREDICTION"
+		}
+	}
+	if decision.Reason == "QUALIFIED" && (d.Evidence.Trace == nil || len(d.Evidence.Trace.Transaction.Signatures) == 0 || d.Evidence.Trace.Transaction.Signatures[0] == "") {
+		decision.Reason = "MISSING_SIGNAL"
+	}
+	var buy, reverse shield.Quote
+	if decision.Reason == "QUALIFIED" {
+		amount := strconv.FormatInt(entryCost, 10)
+		buy, err = q.PaperQuote(ctx, shield.USDC, mint, amount)
+		if err != nil {
+			decision.Reason = "BUY_" + market.IssueCode(err)
+		} else if qty, ok := paper.Minimum(buy, shield.USDC, mint, amount, time.Now()); ok {
+			reverse, err = q.PaperQuote(ctx, mint, shield.USDC, qty)
+			if err != nil {
+				decision.Reason = "REVERSE_" + market.IssueCode(err)
+			}
+		} else {
+			decision.Reason = "BUY_QUOTE_INVALID"
+		}
+	}
+	return s.paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
+		if e.Version != version || e.Strategy != strategy || e.State != "RUNNING" || e.Fault != "" || !e.Heartbeat.Valid || time.Since(e.Heartbeat.Time) > 12*time.Second {
+			return nil
+		}
+		// Serialize against Phase 2 commits immediately before accepting the paper fill.
+		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(64721,2)"); err != nil {
+			return err
+		}
+		var current bool
+		err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM token_security_snapshots WHERE discovery=$1 AND id>$2)
+ AND NOT EXISTS(SELECT 1 FROM paper_positions WHERE session_id=$3 AND mint=$4 AND state<>'CLOSED') AND NOT EXISTS(SELECT 1 FROM paper_decisions WHERE screen_id=$2)
+ AND EXISTS(SELECT 1 FROM paper_capacity WHERE session_id=$3 AND next_entry=$5 AND equity IS NOT NULL)
+ AND EXISTS(SELECT 1 FROM paper_engine WHERE last_audit>clock_timestamp()-interval '12 seconds')`, d.Discovery.Sequence, id, e.ID, mint, entryCost).Scan(&current)
+		if err != nil || !current {
+			return err
+		}
+		now := time.Now().UTC()
+		qty, valid := paper.SizedEntryQuotes(buy, reverse, mint, entryCost, now)
+		if decision.Reason == "QUALIFIED" && (!valid || !paper.FreshScreen(d.Evidence, now)) {
+			decision.Reason = "STALE_OR_UNECONOMIC_QUOTE"
+		}
+		if decision.Reason == "QUALIFIED" {
+			// A new screen can observe the same finalized buy after a full exit.
+			var used bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM paper_positions p
+ JOIN token_security_snapshots t ON t.id=p.screen_id WHERE p.session_id=$1 AND p.discovery=$2
+ AND t.evidence#>>'{trace,transaction,signatures,0}'=$3)`, e.ID, d.Discovery.Sequence, d.Evidence.Trace.Transaction.Signatures[0]).Scan(&used)
+			if err != nil {
+				return err
+			}
+			if used {
+				decision.Reason = "SIGNAL_ALREADY_TRADED"
+			}
+		}
+		if decision.Reason == "QUALIFIED" {
+			reason, err := capitalGate(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if reason != "" {
+				decision.Reason = reason
+			}
+		}
+		action := "WAIT"
+		var pos int64
+		if decision.Reason == "QUALIFIED" {
+			action = "BUY"
+			b, err := json.Marshal(buy)
+			if err != nil {
+				return err
+			}
+			v, err := json.Marshal(reverse)
+			if err != nil {
+				return err
+			}
+			profile := "micro/1"
+			if strategy == paper.CandidatePolicy {
+				profile = exitGrowthProfile
+			}
+			err = tx.QueryRowContext(ctx, `INSERT INTO paper_positions(session_id,screen_id,discovery,mint,symbol,state,quantity,entry_quote,entry_probe,entry_notional,exit_profile)
+ VALUES($1,$2,$3,$4,$5,'BUY_PENDING',$6,$7,$8,$9,$10) RETURNING id`, e.ID, id, d.Discovery.Sequence, mint, d.Report.Symbol, qty, b, v, entryCost, profile).Scan(&pos)
+			if err != nil {
+				return err
+			}
+		}
+		components, _ := json.Marshal(decision.Components)
+		_, err = tx.ExecContext(ctx, `INSERT INTO paper_decisions(screen_id,session_id,policy,action,reason,score,components,research_run) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, id, e.ID, strategy, action, decision.Reason, decision.Score, components, run)
+		if err != nil {
+			return err
+		}
+		return event(ctx, tx, e, action+"_DECISION", pos)
+	})
+}
+
+func capitalGate(ctx context.Context, tx *sql.Tx) (string, error) {
+	var nav, dayPnL, peak int64
+	var equity sql.NullInt64
+	var losses, emptyUnfunded bool
+	err := tx.QueryRowContext(ctx, `SELECT settled,equity,slots=0 AND next_entry=0,
+ coalesce((SELECT sum(realized) FROM paper_ledger WHERE posted_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0),
+ greatest(30000000,coalesce((SELECT max(equity_units) FROM paper_events),0)),
+ (SELECT count(*)=3 AND coalesce(bool_and(realized<0),false) FROM (SELECT realized FROM paper_ledger WHERE side='SELL' ORDER BY id DESC LIMIT 3) x)
+ FROM paper_capacity`).Scan(&nav, &equity, &emptyUnfunded, &dayPnL, &peak, &losses)
+	if err != nil {
+		return "", err
+	}
+	switch {
+	case emptyUnfunded:
+		return "CAPITAL_OR_FEES", nil
+	case !equity.Valid:
+		return "VALUATION_UNAVAILABLE", nil
+	case min(int64(0), equity.Int64-nav)+dayPnL <= -(nav-dayPnL)*3/100:
+		return "DAILY_LOSS_LIMIT", nil
+	case min(nav, equity.Int64) <= peak-peak/10:
+		return "DRAWDOWN_LIMIT", nil
+	case losses:
+		return "LOSS_STREAK", nil
+	}
+	return "", nil
+}

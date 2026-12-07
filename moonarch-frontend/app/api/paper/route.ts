@@ -1,0 +1,65 @@
+import { base, capability, selected } from "./backend";
+const unavailable = () =>
+  Response.json({ code: "PAPER_UNAVAILABLE" }, { status: 503 });
+export async function GET(req: Request) {
+  const p = new URL(req.url).searchParams;
+  try {
+    if (!(await selected(p.get("mode"), p.get("sessionId"))))
+      return Response.json({ code: "SESSION_MISMATCH" }, { status: 403 });
+    const target = new URL(
+      p.has("stage") ? "/v1/auto-trade/lifecycle" : "/v1/portfolio/summary",
+      base(),
+    );
+    for (const k of ["sessionId", "through", "after", "stage"])
+      if (p.has(k)) target.searchParams.set(k, p.get(k)!);
+    const r = await fetch(target, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(4000),
+    });
+    return new Response(r.body, {
+      status: r.status,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch {
+    return unavailable();
+  }
+}
+export async function POST(req: Request) {
+  const origin = req.headers.get("origin");
+  // The Compose terminal is a loopback-only single-operator capability.
+  if (
+    !origin ||
+    new URL(origin).host !== req.headers.get("host") ||
+    !["localhost", "127.0.0.1", "[::1]"].includes(new URL(origin).hostname) ||
+    !req.headers.get("content-type")?.startsWith("application/json")
+  )
+    return Response.json({ code: "LOCAL_OPERATOR_REQUIRED" }, { status: 403 });
+  try {
+    const b = await req.json();
+    if (b.mode !== "PAPER" || !(await selected(b.mode, b.sessionId)))
+      return Response.json({ code: "READ_ONLY" }, { status: 403 });
+    const key = await capability();
+    if (!key) return unavailable();
+    const r = await fetch(new URL("/v1/auto-trade/command", base()), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Moonarch-Control": key,
+      },
+      body: JSON.stringify(b),
+      signal: AbortSignal.timeout(4500),
+    });
+    return new Response(r.body, {
+      status: r.status,
+      headers: {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+      },
+    });
+  } catch {
+    return unavailable();
+  }
+}

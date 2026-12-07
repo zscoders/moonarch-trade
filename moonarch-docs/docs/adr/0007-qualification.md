@@ -1,0 +1,41 @@
+# 0007 · Phase 6 qualification and canary decision
+
+**Decision on 7 December 2026 WIB — NO-GO.** Keep mainnet signing and broadcast disabled. The requested VPS has no authenticated run in this record. The local 168-hour window is incomplete and the frozen market holdout contains zero eligible trades. Independent signer review and operator approval are open.
+
+## Environment and scope
+
+Local acceptance ran on the existing Docker Desktop engine 29.9.3 with 10 allocated CPUs, 8,214,786,048 bytes of RAM, 682.7 GiB free in the container filesystem and PostgreSQL 17.11. The HTTP measurements used the running API, real market ingestion, research observer and production Next.js frontend. The raw journal load and synthetic lifecycle used a dedicated PostgreSQL instance in the same VM and a darwin/arm64 Go test driver. The outage drill used a disposable internal Docker network and new database. Phase 6 added an opt-in read-only sampler, monitoring fields on the engine health read model, an atomic journal batch write, and signer freshness/receipt checks. It requires no new trading schema or hardware.
+
+The operator identified a separate VPS. SSH reached port 22. The server rejected batch authentication with the available local identities before any remote command ran. Target inventory, deployed digests, provider quotas, UI behavior, fault and latency measurements and soak evidence therefore remain pending. Local image digests, research hashes and detailed measurements are saved in the [evidence file](../../qualification/phase6-local.json).
+
+## Paper, Shadow and recovery
+
+| Check | Measured result |
+|---|---|
+| Production UI | Playwright started Paper, switched to Live Market, opened Wallet and requested a 1 USDC unsigned Jupiter preview. The recorded v0 fallback build had a minimum of 15,954,305 lamports and reason `ORDER_UNAVAILABLE`. The UI returned to running Paper. Interrupting its stream connection produced Reconnecting followed by Streaming without further navigation. |
+| Financial isolation | At 00:03 WIB the primary archive had 209,275 market events, zero Paper postings, zero local execution intents and zero local receipts. Paper equity was 30 USDC. Shadow cash was null. |
+| Paper lifecycle | Reopened storage and audited at BUY_PENDING, OPEN, STRANDED, EXIT_PENDING and CLOSED. A missing reverse route retained exposure and unknown equity. Concurrent exits produced one BUY and one SELL, zero residual tokens and 0.048 USDC net on the synthetic fixture. A ledger mismatch paused entries. |
+| Database outage | Paused the private PostgreSQL container. Readiness returned 503 in 2.033 s and an authenticated Paper resume command returned 503 in 3.033 s. After unpause and API SIGKILL, readiness returned in 1.984 s including Compose overhead. The two original sessions survived. The drill database contained zero commands, ledger postings, local intents and receipts. |
+| Signer recovery | Covered a committed SIGNED intent interrupted before claim, ambiguous submission, concurrent key-free recovery, finalized success/failure and receipt mismatch. The late-claim fixture delayed storage by 2.1 s and produced FAILED with zero sends. Tests also reject missing lookup addresses and unexpected account, amount, instruction or signer count. |
+| Signer boundary | The API container runs as UID 65532 and contains no local signer executable. The signer CLI checks approval, a private network genesis, loopback transports, exact instructions, simulated message, blockhash, fee and spend limits. The submit claim checks its deadline in PostgreSQL, rechecks after commit and bounds the transport context. Final settlement validates the signed bytes and account deltas. Deterministic tests used a local RPC/Jupiter fixture. |
+| Dependency review | The initial host scan flagged 32 reachable advisories using Go 1.25.5. Patched Go to 1.26.11 and updated affected modules. The final pinned scanner reported zero reachable advisories in the signer and API, one additional package-level finding and four module-level findings outside detected call paths. The Go race suite, vet and four model tests passed. Independent review of key custody, policy and deployment remains open. |
+
+## Measured performance
+
+| Measurement | Local result |
+|---|---|
+| Internal portfolio API, 20 reads/s for 30 s | Paper p50/p95/p99 4.92/11.41/17.72 ms and Shadow 3.73/9.98/21.54 ms. All 600 scheduled reads completed. |
+| Internal portfolio API, 60 reads/s for 30 s | Paper 3.71/15.10/71.46 ms and Shadow 2.41/10.29/29.65 ms. 1,799 reads completed with zero response errors. The eight-worker generator shed one of 1,800 scheduled reads. These timings include a local HTTP connection per request. |
+| Journal, 10,000 distinct synthetic mints | The original per-event INSERT sustained 1,963 events/s at normal load. Ordered batch INSERT retained source order, cursor atomicity, deduplication and frozen replay. Three isolated repeats achieved 8,325–9,887 written events/s at an offered 10k/s and 9,131–10,993 at 30k/s. Both offered windows lasted one second, and throughput includes drain time. The sustained 10k/s gate stays open. |
+| Burst and replay | During each burst the synthetic Paper exit and ledger audit completed in 42.65–57.36 ms. All 40,000 stored events replayed into 10,000 identities, four events each, at 57,920–66,501 events/s. Burst p99 time from scheduled batch to durable commit was 1.72–2.27 s. A run concurrent with a build and race tests fell to 2,851 writes/s in burst. Multi-position exit capacity and every provider's reserved quota remain open. |
+| AR-Shield and AR-S2 | 1,000 evaluations on the same passing 50-owner fixture had p95 0.265 ms. The running research image evaluated 100 individual archived inputs cycled across 16 observations using the fitted model. Prediction p95 was 2.43 ms, excluding export and database I/O. |
+| Jupiter | On 566 complete archived quote pairs through screen 570, elapsed time between buy and reverse receipts had p50/p95/p99 231/423/759 ms. The interval includes local work and omits incomplete pairs. All-attempt quote latency, signer end-to-end latency and network landing remain separate open measurements. |
+
+The Paper/Shadow sampler started at **23:57:53 WIB on 6 December**. At 00:06:53 on 7 December it had ten samples over nine minutes, zero observed faults or identity changes, and no interval over 90 seconds. An earlier preflight against the old API lacked the runtime fields and remains in a separate SQLite file. The new window records heap bytes, goroutines, pool waits, feed freshness, Paper audit/exit heartbeats and both session identities. The final 168-hour resource trend and the equivalent target-VPS window are outstanding. Reproduction and status commands are in the [backend runbook](../../../moonarch-backend/README.md#phase-6-qualification).
+
+## Evidence required to reconsider
+
+1. Run the same acceptance and fault matrix with isolated fixtures on the named VPS. Record its hardware, resource and provider limits, build/config/model digests, sustained replay, burst backlog, exit and reconcile latency. Exercise prolonged slow-client backpressure, realistic provider throttling and optional-service failure under load. Cloud AI is disabled and incurs zero spend. Any future cloud enablement needs a concurrent reservation-cap test.
+2. Finish a continuous 168-hour Paper/Shadow window there and review incident, memory, worker and restart trends. Confirm wallet/ledger reconciliation and alerts on the proposed deployment, including unknown and stranded cases.
+3. Accumulate real eligible outcomes. Frozen run `688e5597…f15f3` used screen watermark 570 and exit-quote watermark 3,828. Its holdout had 124 observations, zero eligible opportunities and zero AR-S1 or AR-S2 trades. Across 607 recorded screens at 00:03 WIB, AR-Shield recorded zero PASS. Expectancy, profit factor and live execution success remain unestablished. Apply the proposed duration, sample, risk and cost criteria in the [research gate](../09-testing.md#proposed-initial-live-gate-not-evidence).
+4. Obtain an independent signer review and explicit operator approval of the limited wallet, loss budget, alerting, incident response and rollback. A successful probe or fixture records evidence only. The owner makes the Phase 7 decision.

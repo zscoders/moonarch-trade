@@ -1,0 +1,335 @@
+{
+  "dateWIB": "2026-12-07",
+  "environment": "Docker Desktop desktop-linux, M1 Pro, linux/arm64 containers, Go test driver darwin/arm64",
+  "allocation": {
+    "cpus": 10,
+    "ramBytes": 8214786048,
+    "docker": "29.9.3",
+    "postgres": "17.11",
+    "filesystemFreeGiB": 682.7
+  },
+  "apiImage": "sha256:f2638232ca2fa5ea06c8c90eeb97b34eb9775a8862030137a37c48dc193c2e96",
+  "webImage": "sha256:1bc24912990753c024e55cf56e7c6839e9cddfdadfec025a8cb0065f3b852ac5",
+  "signerSourceSHA256": "0fca8be96d0cdf9365e50aab3c6abbdbaa4c4fc29ae8cf6d4bf579a7acf75313",
+  "researchProfileSHA256": "a47da36d497ce065d5c54a452bbc22bce55ceaa00559e96854f4d1bb0862462a",
+  "browser": {
+    "previewId": "dca35f25-865e-45d0-ba1e-f181639c94b0",
+    "paperRunning": true,
+    "previewHttp": 200,
+    "previewResult": "UNSIGNED_BUILD",
+    "previewReason": "ORDER_UNAVAILABLE",
+    "returnedTo": "PAPER",
+    "reconnected": true
+  },
+  "faultDrill": {
+    "dbReadinessHTTP": 503,
+    "commandHTTP": 503,
+    "readinessMs": 2033.09,
+    "commandMs": 3033.25,
+    "restartToReadyMs": 1983.6,
+    "persistedSessions": 2,
+    "unexpectedCommands": 0,
+    "ledgerRows": 0,
+    "localIntents": 0,
+    "localReceipts": 0,
+    "paperState": "STANDBY"
+  },
+  "http": [
+    {
+      "offeredPerSec": 20,
+      "durationSeconds": 29.961,
+      "dropped": 0,
+      "modes": {
+        "PAPER": {
+          "requests": 300,
+          "errors": 0,
+          "serviceMs": [
+            4.92,
+            11.41,
+            17.72
+          ],
+          "scheduledMs": [
+            8.86,
+            15.78,
+            23.88
+          ]
+        },
+        "SHADOW": {
+          "requests": 300,
+          "errors": 0,
+          "serviceMs": [
+            3.73,
+            9.98,
+            21.54
+          ],
+          "scheduledMs": [
+            7.45,
+            14.9,
+            24.99
+          ]
+        }
+      }
+    },
+    {
+      "offeredPerSec": 60,
+      "durationSeconds": 29.989,
+      "dropped": 1,
+      "modes": {
+        "PAPER": {
+          "requests": 899,
+          "errors": 0,
+          "serviceMs": [
+            3.71,
+            15.1,
+            71.46
+          ],
+          "scheduledMs": [
+            6.69,
+            17.76,
+            72.01
+          ]
+        },
+        "SHADOW": {
+          "requests": 900,
+          "errors": 0,
+          "serviceMs": [
+            2.41,
+            10.29,
+            29.65
+          ],
+          "scheduledMs": [
+            5.35,
+            13.97,
+            36.83
+          ]
+        }
+      }
+    }
+  ],
+  "journalBefore": [
+    {
+      "offeredPerSec": 10000,
+      "stored": 10000,
+      "elapsedSec": 5.094119125,
+      "achievedPerSec": 1963,
+      "commitMs": [
+        31.12,
+        44.2,
+        60.64
+      ],
+      "scheduledMs": [
+        3850.66,
+        4093.66
+      ],
+      "paperExitAndAuditMs": null
+    },
+    {
+      "offeredPerSec": 30000,
+      "stored": 30000,
+      "elapsedSec": 15.409447125,
+      "achievedPerSec": 1947,
+      "commitMs": [
+        32.54,
+        41.52,
+        46.45
+      ],
+      "scheduledMs": [
+        13683.78,
+        14292.57
+      ],
+      "paperExitAndAuditMs": 40.35
+    }
+  ],
+  "journalAfter": [
+    {
+      "offeredPerSec": 10000,
+      "stored": 10000,
+      "elapsedSec": 1.201190084,
+      "achievedPerSec": 8325,
+      "commitMs": [
+        6.02,
+        16.21,
+        50.85
+      ],
+      "scheduledMs": [
+        267.33,
+        268.9
+      ],
+      "paperExitAndAuditMs": null
+    },
+    {
+      "offeredPerSec": 30000,
+      "stored": 30000,
+      "elapsedSec": 2.748265958,
+      "achievedPerSec": 10916,
+      "commitMs": [
+        5.18,
+        9.05,
+        15.34
+      ],
+      "scheduledMs": [
+        1653.4,
+        1731.73
+      ],
+      "paperExitAndAuditMs": 57.36
+    },
+    {
+      "offeredPerSec": 10000,
+      "stored": 10000,
+      "elapsedSec": 1.016263375,
+      "achievedPerSec": 9840,
+      "commitMs": [
+        5.43,
+        9.07,
+        12.22
+      ],
+      "scheduledMs": [
+        25.04,
+        27.57
+      ],
+      "paperExitAndAuditMs": null
+    },
+    {
+      "offeredPerSec": 30000,
+      "stored": 30000,
+      "elapsedSec": 2.729018166,
+      "achievedPerSec": 10993,
+      "commitMs": [
+        4.98,
+        9.97,
+        15.29
+      ],
+      "scheduledMs": [
+        1616.79,
+        1717.76
+      ],
+      "paperExitAndAuditMs": 42.65
+    },
+    {
+      "offeredPerSec": 10000,
+      "stored": 10000,
+      "elapsedSec": 1.011466333,
+      "achievedPerSec": 9887,
+      "commitMs": [
+        5.0,
+        10.89,
+        13.35
+      ],
+      "scheduledMs": [
+        29.09,
+        31.79
+      ],
+      "paperExitAndAuditMs": null
+    },
+    {
+      "offeredPerSec": 30000,
+      "stored": 30000,
+      "elapsedSec": 3.285431041,
+      "achievedPerSec": 9131,
+      "commitMs": [
+        5.85,
+        13.86,
+        21.54
+      ],
+      "scheduledMs": [
+        2209.45,
+        2272.41
+      ],
+      "paperExitAndAuditMs": 53.46
+    }
+  ],
+  "journalAfterDuringBuildAndTests": [
+    {
+      "offeredPerSec": 10000,
+      "stored": 10000,
+      "elapsedSec": 1.612820667,
+      "achievedPerSec": 6200,
+      "commitMs": [
+        5.77,
+        36.13,
+        49.17
+      ],
+      "scheduledMs": [
+        439.58,
+        611.77
+      ],
+      "paperExitAndAuditMs": null
+    },
+    {
+      "offeredPerSec": 30000,
+      "stored": 30000,
+      "elapsedSec": 10.523340166,
+      "achievedPerSec": 2851,
+      "commitMs": [
+        18.76,
+        52.65,
+        81.49
+      ],
+      "scheduledMs": [
+        9009.61,
+        9414.38
+      ],
+      "paperExitAndAuditMs": 162.49
+    }
+  ],
+  "frozenReadEventsPerSec": [
+    66501,
+    63672,
+    57920
+  ],
+  "risk": {
+    "calls": 1000,
+    "p50us": 167.1,
+    "p95us": 265.4,
+    "p99us": 485.0
+  },
+  "model": {
+    "run": "688e55974915a24cf4a73f0a5e26570d6a3c4016e34ad34aea36278f9f9f15f3",
+    "rows": 16,
+    "calls": 100,
+    "p50": 1.8303750002814922,
+    "p95": 2.425458000288927,
+    "p99": 4.316459000619943
+  },
+  "archive": {
+    "atUTC": "2026-12-06T17:03:27Z",
+    "events": 209275,
+    "screenSnapshots": 607,
+    "passes": 0,
+    "paperLedger": 0,
+    "localIntents": 0,
+    "localReceipts": 0
+  },
+  "holdout": {
+    "screensThrough": 570,
+    "quotesThrough": 3828,
+    "candidates": 124,
+    "eligible": 0,
+    "arS1Trades": 0,
+    "arS2Trades": 0,
+    "datasetHash": "831748ad62a3ef53d64417c73f01e7be67a1ae81e86868ccc85bd3fdd86ca3d4",
+    "codeHash": "1ffe44a79145efb481a6cfaa3705727ada2af7740830a1e88dbdf68ddeb8bb8b"
+  },
+  "soakAtCutoff": {
+    "startUTC": "2026-12-06T16:57:53.736515Z",
+    "lastSampleUTC": "2026-12-06T17:06:53.773143Z",
+    "samples": 10,
+    "sampledHours": 0.15,
+    "failedSamples": 0,
+    "gaps": 0,
+    "largestGapSeconds": 60.012,
+    "identityChanges": 0,
+    "windowComplete": false
+  },
+  "securityScan": {
+    "go": "1.26.11",
+    "govulncheck": "1.10.0",
+    "targets": [
+      "./cmd/local-execution",
+      "./cmd/api"
+    ],
+    "reachable": 0,
+    "additionalImportedPackageFindings": 1,
+    "additionalRequiredModuleFindings": 4
+  }
+}

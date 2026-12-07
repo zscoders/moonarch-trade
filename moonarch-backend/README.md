@@ -1,0 +1,138 @@
+# moonarch.trade local foundation
+
+From this directory, with the sibling `moonarch-frontend/` checkout present, run:
+
+```sh
+docker compose up -d --build --wait
+```
+
+Open [Auto Trade](http://localhost:3100/auto-trade). **Paper** selects the persistent virtual account. **Live Market** selects the read-only shadow session. The selection is in the URL and survives reload. The market workers feed a shared PostgreSQL archive for both views. Market snapshots refresh every 15 seconds. Paper portfolio snapshots stream every second. A missing feed, stale observation or disconnected API is shown explicitly.
+
+Compose binds web and API ports to loopback and places PostgreSQL on a private network with local trust authentication. Set `MOONARCH_WEB_PORT` and `MOONARCH_API_PORT` to override the host defaults (3100 and 8180). The loopback UI acts as the local operator. The API requires a server-held capability for Paper commands. No wallet or provider credentials are required.
+
+## Market feeds and replay
+
+Open **Market feeds** to inspect the four lanes. Under **Event replay**, choose a source, select **Start replay** and open a row for its payload. **Next events** pages through the frozen selection while new observations continue to arrive. These public reads leave session balances untouched.
+
+Solana ingestion and finalized mint/pool reads default to PublicNode mainnet. Set `MOONARCH_SOLANA_RPC_URL` to select another HTTPS mainnet RPC. For the Helius holder index, put `HELIUS_API_KEY` from a Free project in the ignored `moonarch-backend/.env` file and run `docker compose up -d --no-deps --wait api` from the backend directory. The API sends this key only to the Helius mainnet RPC. For authenticated Jupiter quotes, set `JUPITER_API_KEY` in the same environment. [Helius plans](https://www.helius.dev/pricing) · [Ingestion contract](../moonarch-docs/docs/03-integrations.md#phase-1-market-ingestion)
+
+## Token screening
+
+In **Token lifecycle**, open **Candidates** or **Rejected** and select **Inspect** to inspect each gate, its reason and the recorded features. **Replay decision** checks the recorded snapshot against the same archived inputs. **Refresh decisions** opens a new snapshot watermark. The discovery and evidence links identify the exact data used. Both workspaces share this read-only archive. The [screening rules](../moonarch-docs/docs/04-security-intelligence.md#implemented-phase-2-screen) describe supported pools and coverage.
+
+## Paper trading
+
+Select **Start / resume Paper** in Auto Trade. Inspect a trade under **Active Trades**, then check **Closed Trades** and **Paper ledger** after its full exit. The strategy sizes a simulated entry at one USDC and evaluates only fresh, replay-verified AR-Shield candidates. A session can remain idle while no candidate qualifies. Compose provisions a server-side control capability for the loopback terminal. For a host API and frontend, configure the same private `MOONARCH_CONTROL_TOKEN_FILE` for both processes. [Policy and acceptance evidence](../moonarch-docs/docs/adr/0004-paper-baseline.md)
+
+## Operations
+
+- `docker compose ps` and `docker compose logs api` show service health and polling failures.
+- `GET /healthz` checks the API process. `GET /readyz` checks the database. `GET /v1/engine/health` reports the market worker heartbeat and feed freshness.
+- `docker compose down` stops the local stack and preserves the named data volume. Startup applies embedded Goose migrations under a PostgreSQL advisory lock. Restarting restores the same sessions and last market observation.
+
+## Development and verification
+
+Use Go 1.26.11 as pinned in go.mod. For a host API, set `DATABASE_URL` to a local PostgreSQL database and run `go run ./cmd/api`. The default listen address is `127.0.0.1:8180`. Any `MOONARCH_LIVE_ENABLED` value other than empty or `false` is refused at startup.
+
+```sh
+go vet ./...
+go test -race ./...
+```
+
+Set `MOONARCH_TEST_DATABASE_URL` to a PostgreSQL test database for the persistence suite. It creates and removes its own schema. The backend CI job supplies this database and builds the API image.
+
+To reproduce the deterministic cycle alone, run `go test -race -count=1 -run TestPaperCycleRecovery ./internal/workspace` with the test database configured. To inspect the same candidate through a browser, use a separate, empty PostgreSQL database named `paper_ui_fixture`. Set `MOONARCH_PAPER_UI_FIXTURE_DSN` to that database and `MOONARCH_CONTROL_TOKEN_FILE` to a private file containing a random 64-character hex key. Run `go test -count=1 -timeout=25m -run '^TestPaperUIWorkers$' ./internal/workspace`. Point a separate frontend process at `http://127.0.0.1:8184` with `MOONARCH_API_URL` and the same key file. Start Paper in that UI. The test harness supplies synthetic observations and quotes through the normal engine. For a crash drill, start it with `MOONARCH_PAPER_UI_HOLD=true`, pause after the BUY, then restart it against the same database with the variable unset. The normal 180-second maximum hold applies throughout.
+
+The [foundation ADR](../moonarch-docs/docs/adr/0001-local-foundation.md) records scope and delivery order. The [Auto Trade contract](../moonarch-docs/docs/15-auto-trade.md) owns the session interface.
+
+## Local AR-S2 research
+
+From this directory, run the local stack and open [Research Lab](http://localhost:3100/research-lab).
+
+```sh
+docker compose up -d --build
+docker compose run --rm --no-deps research train
+docker compose run --rm --no-deps --entrypoint python research -m unittest -v test_research
+```
+
+Compare discoveries over a frozen range of local AR-Shield screen IDs. Supply the last screen before the desired interval and the final included screen, as in the example below.
+
+```sh
+docker compose exec -T db psql -X -v ON_ERROR_STOP=1 -U moonarch -v after_screen=657 -v through_screen=663 < sql/compare_discovery.sql
+```
+
+Pass `-v rule_version=ar-shield/2` to compare current screens. The default reproduces the original v1 comparison. The report takes the latest screen per pool in that interval, assigns overlapping pools to `both`, and reports raw quote coverage, median peak impact, the 50 bps check and full PASS separately. `unverified_impact` counts evaluated impacts lacking a matching raw pair or differing by more than 0.0000001 bps. The token detail endpoint `GET /v1/tokens/<mint>?snapshot=<id>` returns the archived quote attempts and replay verdict.
+
+The research observer collects quote-only exit observations. The separate CPU trainer checks for new snapshots every 30 seconds for inference and freezes a training run every 15 minutes. To reproduce a run, pass its manifest watermarks as `train --screens N --quotes M` using the same code and package versions. An existing identical run returns its cached ID. Use `verify --screens N --quotes M` in place of `train` to refit from scratch and compare the stored model and report. Reports are available at `GET /v1/research?mode=PAPER` or `mode=SHADOW`, with optional `run=<sha256>`. Stop the two research services with `docker compose stop research research-observer`. PostgreSQL retains the archived evidence and reports. [Phase 4 policy](../moonarch-docs/docs/05-quant-engine.md#phase-4-replay-experiment)
+
+In Compose, ordinary security captures wait `MOONARCH_SCREEN_INTERVAL` (default `40s`) after each completed capture. This budgets twelve Jupiter research quotes per eligible screen alongside the shared market feed. The standalone API defaults to `5s`. A single database-elected observer reads the indexed schedule, spaces research requests at least 2.5 seconds apart and honors Jupiter rate-limit resets. Each exit tick opens at decision time plus 15 × tick seconds and expires 15 seconds later. A restart resumes only the still-open windows. The observer logs stored, missing and errored ticks for newly closed paths each minute.
+
+To request a repeat of a frozen discovery cohort, run this from the backend checkout. Record the returned watermark; pass it explicitly as `-v after_screen=N` when retrying the same request. The first new screen per discovery is the sample, including blocks and incomplete observations.
+
+```sh
+docker compose exec -T db psql -U moonarch -v baseline_from=658 -v baseline_through=699 < sql/request_rescreen.sql
+```
+
+After the last 195-second window closes, freeze both watermarks. Run `sql/audit_exit_coverage.sql` with `baseline_from`, `baseline_through`, `after_screen`, `screen_through` and `quote_through`. The read-only exporter accepts the same cohort boundaries as `-cohort-from`, `-cohort-through`, `-after-screen`, `-screens` and `-quotes`, plus `-evaluate-rule ar-shield/1` or `ar-shield/2`. It verifies the recorded decision before evaluating the requested rule and reports both versions.
+
+## Phase 5 execution
+
+Open [Wallet](http://localhost:3100/wallet) to connect Phantom and approve its login message. Switch to Live Market and choose **Build unsigned order** to inspect one USDC against wrapped SOL. The generated watch-only address is disposable. The signer runs as a separate host command with a dedicated development key. [Wallet and signer contract](../moonarch-docs/docs/07-wallet.md#phase-5-local-boundaries)
+
+For a repeatable end-to-end rehearsal, set `MOONARCH_TEST_DATABASE_URL` to an isolated PostgreSQL database, then run the following command. It starts local Jupiter-compatible and Solana RPC HTTP fixtures, signs Solana v0 messages, exercises BUY and SELL and verifies the PostgreSQL receipts. Each test uses a private schema.
+
+```sh
+go test -race -count=1 -v -run 'TestPhantomProof|TestJupiterLocalLifecycle' ./internal/workspace
+```
+
+With a provisioned private local validator, Jupiter-compatible fixture and migrated PostgreSQL database, set `DATABASE_URL` and run the signer directly.
+
+```sh
+go run ./cmd/local-execution -approval approval.json -key dedicated-local-keypair.json \
+  -jupiter http://127.0.0.1:8788 -rpc http://127.0.0.1:8899
+go run ./cmd/local-execution -resume <intent-uuid> \
+  -jupiter http://127.0.0.1:8788 -rpc http://127.0.0.1:8899
+```
+
+Supply the reviewed local route in the approval file. `ID` is a fresh UUID, `PolicyVersion` is `local-jupiter-v6-token-swap/1`, `Genesis` is the local genesis hash, and `Expires` is an RFC 3339 time within five minutes. `Payer`, `InputMint`, `OutputMint`, `Pool`, `Authority`, `SourceVault`, `DestinationVault`, `PoolMint` and `PoolFee` are public keys verified against the local pool deployment. `Input`, `Minimum` and `DailyInputCap` use raw token units. `FeeCap` and `DailyFeeCap` use lamports. The local payer owns pre-existing SPL token accounts for both assets. Use mode 0600 for its Solana keypair file. The command checks a pending signature every two seconds within a 20-second deadline. Resume the same intent after a timeout. Terminal outcomes and reconciled amounts appear in Wallet when the CLI uses the same database as the terminal.
+
+### Private validator settlement drill
+
+Set `MOONARCH_TEST_DATABASE_URL` to a disposable PostgreSQL database. The following drill creates a private Agave ledger, an ephemeral OpenBao instance, an Ed25519 Transit key with export and plaintext backup disabled, and a five-minute sign-only credential. It checks a finalized deposit, submits two reviewed orders to the private validator and resolves a deliberately lost acknowledgement for each. Each run uses a fresh database schema. The validator needs free loopback TCP ports 18899, 18900 and 18999 and a local dynamic port range 19100–19200.
+
+```sh
+python3 services/qualification/validator.py --validator /path/to/solana-test-validator \
+  --bao /path/to/bao --router-program /path/to/router.so --swap-program /path/to/swap.so
+```
+
+The acceptance used Agave 4.4.2 and OpenBao 2.7.3. `TestAgaveFullExit` pins the SHA-256 digests of the public Jupiter v6 and SPL Token Swap program binaries it loads. To obtain a read-only copy, use `solana program dump --url <read-only-mainnet-rpc> <program-id> <output.so>` for each program ID in that test. Retain the verified files for future runs because public deployments can change. The local HTTP order builder fixes the pool and route, while Agave executes the actual programs. [Agave release](https://github.com/anza-xyz/agave/releases/tag/v4.4.2) · [Transit signing API](https://openbao.org/docs/api/secret/transit/)
+
+To sign a reviewed approval with an existing local Transit service, replace `-key` with `-transit http://127.0.0.1:8200 -transit-key <name> -transit-version <version> -transit-token-file <private-file>`. The token file must grant its owner exclusive read access. Give the credential only `update` on `transit/sign/<name>`. The CLI verifies the signature against the approved Solana payer. Resume a pending intent by UUID using the documented recovery command.
+
+For a persistent private ledger, pass the API process `MOONARCH_PRIVATE_RPC`, `MOONARCH_PRIVATE_GENESIS` and `MOONARCH_PRIVATE_PAYER`. Use the RPC on the literal loopback address of the API's network namespace. These values are public. Wallet displays the dedicated address, finalized slot, SOL lamports and USDC atomic units after a successful Phantom login. The mainnet watch-only address is displayed separately.
+
+## Phase 6 qualification
+
+Start Paper from Auto Trade and verify that Live Market opens the Shadow workspace. The optional sampler reads readiness, process counters and both session portfolios once per minute for a fixed 168-hour window. It records every failed sample in its own SQLite volume. It has no control token, database credentials or signing key.
+
+```sh
+docker compose --profile qualification up -d --build qualification
+docker compose exec -T qualification python -B /app/probe.py report
+python3 services/qualification/probe.py load --api http://127.0.0.1:8180 --seconds 30
+```
+
+After the sampler exits, use `docker compose run --rm --no-deps qualification report`. Reuse the same volume after interruption. A failed sample, changed session/API identity or sample interval over 90 seconds disqualifies continuity. For a new release, set `MOONARCH_QUALIFICATION_RUN` to a fresh filename stem and pass the corresponding `--db /evidence/<stem>.sqlite3` to the report. Preserve the earlier file.
+
+Run the following from the backend checkout. Set `MOONARCH_TEST_DATABASE_URL` to a **dedicated test PostgreSQL database**. The replay test creates a temporary schema and offers 10,000 events/s for `MOONARCH_QUALIFY_SECONDS` (1–60, default 1), followed by a one-second 30,000/s burst. It verifies the frozen archive and a reconciled Paper exit. Its achieved throughput includes drain time. The fault drill creates a disposable Compose project with private networking, fresh storage and its own generated capability. It pauses its database, kills its API and removes its own volume on completion.
+
+```sh
+go vet ./...
+go test -race -count=1 ./...
+MOONARCH_QUALIFY_REPLAY=1 MOONARCH_QUALIFY_SECONDS=30 go test -count=1 -v -run '^TestQualificationReplay$' ./internal/workspace
+go test -run '^$' -bench BenchmarkShieldReplay -benchtime=1000x -benchmem ./internal/shield
+GOTOOLCHAIN=go1.26.11 go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./cmd/local-execution ./cmd/api
+docker compose build api qualification
+python3 services/qualification/drill.py
+```
+
+The [qualification decision](../moonarch-docs/docs/adr/0007-qualification.md) records the machine used, measured limits and open release gates.

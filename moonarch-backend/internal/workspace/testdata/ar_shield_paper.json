@@ -1,0 +1,256 @@
+{
+  "discovery": {
+    "sequence": "101",
+    "observedAt": "2026-12-06T11:00:00Z",
+    "pair": {
+      "chainId": "solana",
+      "dexId": "pumpswap",
+      "pairAddress": "8EjkXVSTxMFjCvNNsTo8RBMDEVQmk7gYkW4SCDuvdsBG",
+      "baseToken": {
+        "address": "FJKTv1un7qsnyKdwKez7B67JJp3oCU5ntCVXcRsWEjtg",
+        "symbol": "Fixture"
+      },
+      "quoteToken": {
+        "address": "6FbDRScGruVdATaNWzD51xJkTfYCVwxSZDb7gzqCLzwf",
+        "symbol": "QUOTE"
+      },
+      "liquidity": {
+        "USD": 200000,
+        "Base": 1000,
+        "Quote": 1000
+      },
+      "txns": null
+    }
+  },
+  "evidence": {
+    "trace": {
+      "slot": 99,
+      "blockTime": 1796558395,
+      "transaction": {
+        "signatures": [
+          "fixture-signature"
+        ],
+        "message": {
+          "accountKeys": [
+            {
+              "pubkey": "H6eJWWkvryDNAeocEv5VejKHhG1sR8kWt4jqPmks2TDN"
+            },
+            {
+              "pubkey": "GcVQWfSWUKoPuxbhoqx18hD4JKs2L1cvVvJZFzXKWaQ2"
+            }
+          ],
+          "instructions": [
+            {
+              "programId": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+              "accounts": [
+                "8EjkXVSTxMFjCvNNsTo8RBMDEVQmk7gYkW4SCDuvdsBG",
+                "5zv52oTnDQas6WWnftRRhtZiudNaNTJ72WZWfDjRtKCQ",
+                "",
+                "FJKTv1un7qsnyKdwKez7B67JJp3oCU5ntCVXcRsWEjtg",
+                "6FbDRScGruVdATaNWzD51xJkTfYCVwxSZDb7gzqCLzwf",
+                "",
+                "",
+                "H6eJWWkvryDNAeocEv5VejKHhG1sR8kWt4jqPmks2TDN",
+                "GcVQWfSWUKoPuxbhoqx18hD4JKs2L1cvVvJZFzXKWaQ2"
+              ],
+              "data": "AJTQ2h9DXrBd9A4gSCUkHnZcSzAkHodEo"
+            }
+          ]
+        }
+      },
+      "meta": {
+        "err": null,
+        "PreTokenBalances": [
+          {
+            "accountIndex": 0,
+            "mint": "FJKTv1un7qsnyKdwKez7B67JJp3oCU5ntCVXcRsWEjtg",
+            "uiTokenAmount": {
+              "amount": "1000"
+            }
+          },
+          {
+            "accountIndex": 1,
+            "mint": "6FbDRScGruVdATaNWzD51xJkTfYCVwxSZDb7gzqCLzwf",
+            "uiTokenAmount": {
+              "amount": "1000"
+            }
+          }
+        ],
+        "PostTokenBalances": [
+          {
+            "accountIndex": 0,
+            "mint": "FJKTv1un7qsnyKdwKez7B67JJp3oCU5ntCVXcRsWEjtg",
+            "uiTokenAmount": {
+              "amount": "900"
+            }
+          },
+          {
+            "accountIndex": 1,
+            "mint": "6FbDRScGruVdATaNWzD51xJkTfYCVwxSZDb7gzqCLzwf",
+            "uiTokenAmount": {
+              "amount": "1100"
+            }
+          }
+        ],
+        "innerInstructions": null
+      }
+    },
+    "decisionAt": "2026-12-06T12:00:00Z",
+    "pair": {
+      "chainId": "solana",
+      "dexId": "pumpswap",
+      "pairAddress": "8EjkXVSTxMFjCvNNsTo8RBMDEVQmk7gYkW4SCDuvdsBG",
+      "baseToken": {
+        "address": "FJKTv1un7qsnyKdwKez7B67JJp3oCU5ntCVXcRsWEjtg",
+        "symbol": "Fixture"
+      },
+      "quoteToken": {
+        "address": "6FbDRScGruVdATaNWzD51xJkTfYCVwxSZDb7gzqCLzwf",
+        "symbol": "QUOTE"
+      },
+      "liquidity": {
+        "USD": 200000,
+        "Base": 1000,
+        "Quote": 1000
+      },
+      "txns": null
+    },
+    "pairAt": "2026-12-06T12:00:00Z",
+    "chain": {
+      "slot": 100,
+      "values": {
+        "64J4UGtfZqfnvxWCwU1aSMN62xqxLiS61iEPuD9JWxAm": {
+          "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "data": {
+            "parsed": {
+              "info": {
+                "decimals": 6,
+                "freezeAuthority": null,
+                "isInitialized": true,
+                "mintAuthority": "8EjkXVSTxMFjCvNNsTo8RBMDEVQmk7gYkW4SCDuvdsBG",
+                "supply": "0"
+              },
+              "type": "mint"
+            }
+          },
+          "executable": false
+        },
+        "8EjkXVSTxMFjCvNNsTo8RBMDEVQmk7gYkW4SCDuvdsBG": {
+          "owner": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA",
+          "data": [
+            "8ZptBBGxbbwAAAAZWB4n3nztAP8c5QsgR+elZ8drHLrrq+XvA/fDAXu1t9RzXjomXhbu4D9ZcYubXQMBnAfYtsUfkNo6Zm7sE6s1TgdAhWK+24tgzgXB3s/jrRa3IjCWfeAfZAt+Rym0n85LInd31N0fxhxviE9IZB0CtNEh0/0yjLCLVTH8rNq/iu8tEn3je5QrqtBhReVLDGGaHyIyey67z77Hj1Vkr+Od5/bAEXdujbfNMwtUF0/Xb30CFrYSOHpf/PuB5vCRloP0AQAAAAAAAHkCaZvkLIqORvu7RQFyZRfoayLFahifdiWm2kkIGyRRAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+            "base64"
+          ],
+          "executable": false
+        },
+        "FJKTv1un7qsnyKdwKez7B67JJp3oCU5ntCVXcRsWEjtg": {
+          "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "data": {
+            "parsed": {
+              "info": {
+                "decimals": 6,
+                "freezeAuthority": null,
+                "isInitialized": true,
+                "mintAuthority": null,
+                "supply": "1100"
+              },
+              "type": "mint"
+            }
+          },
+          "executable": false
+        },
+        "GcVQWfSWUKoPuxbhoqx18hD4JKs2L1cvVvJZFzXKWaQ2": {
+          "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "data": {
+            "parsed": {
+              "info": {
+                "mint": "6FbDRScGruVdATaNWzD51xJkTfYCVwxSZDb7gzqCLzwf",
+                "owner": "8EjkXVSTxMFjCvNNsTo8RBMDEVQmk7gYkW4SCDuvdsBG",
+                "state": "initialized",
+                "tokenAmount": {
+                  "amount": "500"
+                }
+              },
+              "type": "account"
+            }
+          },
+          "executable": false
+        },
+        "H6eJWWkvryDNAeocEv5VejKHhG1sR8kWt4jqPmks2TDN": {
+          "owner": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          "data": {
+            "parsed": {
+              "info": {
+                "mint": "FJKTv1un7qsnyKdwKez7B67JJp3oCU5ntCVXcRsWEjtg",
+                "owner": "8EjkXVSTxMFjCvNNsTo8RBMDEVQmk7gYkW4SCDuvdsBG",
+                "state": "initialized",
+                "tokenAmount": {
+                  "amount": "500"
+                }
+              },
+              "type": "account"
+            }
+          },
+          "executable": false
+        }
+      }
+    },
+    "chainAt": "2026-12-06T12:00:00Z",
+    "holders": {
+      "slot": 100,
+      "mode": "complete",
+      "rows": [
+        {
+          "Address": "H6eJWWkvryDNAeocEv5VejKHhG1sR8kWt4jqPmks2TDN",
+          "Owner": "8EjkXVSTxMFjCvNNsTo8RBMDEVQmk7gYkW4SCDuvdsBG",
+          "Amount": "500"
+        },
+        {
+          "Address": "3zFqfiRPEoshgaZY7qCcSk6mihDhgnGodBDgqP92stci",
+          "Owner": "1nc1nerator11111111111111111111111111111111",
+          "Amount": "100"
+        }
+      ]
+    },
+    "holdersAt": "2026-12-06T12:00:00Z",
+    "stats": {
+      "id": "FJKTv1un7qsnyKdwKez7B67JJp3oCU5ntCVXcRsWEjtg",
+      "updatedAt": "2026-12-06T11:59:00Z",
+      "stats1h": {
+        "BuyVolume": 200,
+        "SellVolume": 100,
+        "BuyOrganicVolume": 160,
+        "SellOrganicVolume": 60
+      }
+    },
+    "quotes": [
+      {
+        "order": {
+          "InputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "OutputMint": "FJKTv1un7qsnyKdwKez7B67JJp3oCU5ntCVXcRsWEjtg",
+          "InAmount": "1000000",
+          "OutAmount": "10000",
+          "OtherAmountThreshold": "9990",
+          "RequestID": "buy",
+          "SwapMode": "ExactIn",
+          "PriceImpact": -0.07
+        },
+        "receivedAt": "2026-12-06T11:59:59Z"
+      },
+      {
+        "order": {
+          "InputMint": "FJKTv1un7qsnyKdwKez7B67JJp3oCU5ntCVXcRsWEjtg",
+          "OutputMint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+          "InAmount": "10000",
+          "OutAmount": "999000",
+          "OtherAmountThreshold": "995000",
+          "RequestID": "sell",
+          "SwapMode": "ExactIn",
+          "PriceImpact": 0.1
+        },
+        "receivedAt": "2026-12-06T12:00:00Z",
+        "parentRequestId": "buy"
+      }
+    ]
+  }
+}

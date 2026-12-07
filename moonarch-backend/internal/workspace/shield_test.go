@@ -1,0 +1,200 @@
+package workspace
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"moonarch-backend/internal/market"
+	"moonarch-backend/internal/shield"
+)
+
+type captureFunc func(shield.Candidate) shield.Evidence
+
+func (f captureFunc) Capture(_ context.Context, c shield.Candidate) shield.Evidence { return f(c) }
+
+func TestFreshFlowGetsAnAlternatingScreenWithoutStarvingDiscovery(t *testing.T) {
+	ctx, open := testSchema(t)
+	db := open()
+	defer db.Close()
+	s := Store{DB: db}
+	now := time.Now().UTC()
+	events := []market.Event{}
+	for _, symbol := range []string{"oldest", "stale", "flow1", "flow2"} {
+		pair, err := json.Marshal(shield.Pair{BaseToken: shield.Token{Symbol: symbol}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := market.Event{Key: symbol, Kind: "pool.discovered", Payload: pair}
+		if symbol == "flow2" {
+			e.Cohort = "jupiter_trending_5m"
+			e.Trending = &market.TrendingAdmission{StatsAt: now.Add(-time.Minute), PairAt: now, Rank: 1}
+		} else if symbol != "oldest" {
+			at := now.Add(-time.Minute)
+			if symbol == "stale" {
+				at = now.Add(-6 * time.Minute)
+			}
+			e.Cohort = "organic_flow"
+			e.Organic = &market.OrganicAdmission{StatsAt: at, BuyVolume: 100, BuyOrganicVolume: 70}
+		}
+		events = append(events, e)
+	}
+	cp, err := s.checkpoint(ctx, "discovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.commit(ctx, "discovery", cp, now, market.Batch{Events: events}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"flow1", "oldest", "flow2", "stale"} {
+		var got string
+		ok, err := s.screenOne(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
+			got = c.Pair.BaseToken.Symbol
+			return shield.Evidence{DecisionAt: time.Now().UTC()}
+		}))
+		if err != nil || !ok || got != want {
+			t.Fatalf("screen got %q, want %q, err=%v", got, want, err)
+		}
+	}
+}
+
+func TestShieldReplayCheckpoint(t *testing.T) {
+	ctx, open := testSchema(t)
+	db := open()
+	s := Store{DB: db}
+	at := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	var c shield.Candidate
+	c.ObservedAt = at
+	c.Pair = shield.Pair{ChainID: "solana", DexID: "fixture", PairAddress: market.Pool, BaseToken: shield.Token{Address: shield.USDC, Symbol: "fixture"}, QuoteToken: shield.Token{Address: "So11111111111111111111111111111111111111112"}}
+	pair, err := json.Marshal(c.Pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, err := s.checkpoint(ctx, "discovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.commit(ctx, "discovery", cp, at, market.Batch{Events: []market.Event{{Key: c.Pair.PairAddress, Kind: "pool.discovered", Payload: pair}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	e := shield.Evidence{Pair: c.Pair, PairAt: at, DecisionAt: at.Add(time.Second)}
+	worked, err := s.screenOne(ctx, captureFunc(func(in shield.Candidate) shield.Evidence { c = in; return e }))
+	if !worked || err != nil {
+		t.Fatalf("screening %v %v", worked, err)
+	}
+	first, err := s.Tokens(ctx, 0, nil, nil, 5, "BLOCK")
+	if err != nil || len(first.Tokens) != 1 {
+		t.Fatalf("first page: %+v %v", first, err)
+	}
+	id := first.Tokens[0].Snapshot
+	// Simultaneous delivery of one generation can publish only one successor.
+	e.DecisionAt = e.DecisionAt.Add(time.Second)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			if err := s.saveScreen(ctx, c, e, id); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if _, err := s.Token(ctx, c.Pair.QuoteToken.Address, id); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatal("cross-mint evidence leak", err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db = open()
+	defer db.Close()
+	s = Store{db}
+	var n int
+	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM token_security_snapshots").Scan(&n); err != nil || n != 2 {
+		t.Fatalf("generations=%d %v", n, err)
+	}
+	frozen, err := s.Tokens(ctx, 0, &first.Through, &first.DiscoveryThrough, 5, "BLOCK")
+	if err != nil || !reflect.DeepEqual(frozen, first) {
+		t.Fatal("frozen list changed", err)
+	}
+	for _, snap := range []int64{id, 0} {
+		d, err := s.Token(ctx, c.Pair.BaseToken.Address, snap)
+		if err != nil || d.Replay != "VERIFIED" || d.Discovery.Sequence != c.Sequence {
+			t.Fatalf("replay after reopening failed: %+v %v", d.Report, err)
+		}
+	}
+	if yes, err := s.screenOne(ctx, captureFunc(func(shield.Candidate) shield.Evidence {
+		t.Fatal("reopened worker refetched a fresh generation")
+		return e
+	})); yes || err != nil {
+		t.Fatalf("recovery: %v %v", yes, err)
+	}
+}
+
+func TestBadDiscoveryDoesNotStarveOtherPools(t *testing.T) {
+	ctx, open := testSchema(t)
+	db := open()
+	defer db.Close()
+	s := Store{DB: db}
+	at := time.Now().UTC()
+	cp, err := s.checkpoint(ctx, "discovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bad := json.RawMessage(`{"baseToken":{"address":"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"},"liquidity":{"usd":"invalid"}}`)
+	if err = s.commit(ctx, "discovery", cp, at, market.Batch{Events: []market.Event{{Key: "bad", Kind: "pool.discovered", Payload: bad}, {Key: "next", Kind: "pool.discovered", Payload: json.RawMessage(`{}`)}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	called := 0
+	read := captureFunc(func(c shield.Candidate) shield.Evidence { called++; return shield.Evidence{DecisionAt: at} })
+	for range 2 {
+		if ok, err := s.screenOne(ctx, read); err != nil || !ok {
+			t.Fatalf("selection: %v %v", ok, err)
+		}
+	}
+	d, err := s.Token(ctx, shield.USDC, 0)
+	if err != nil || d.Replay != "VERIFIED" || !d.Discovery.Invalid || called != 1 || d.Report.Gates[0].Code != "DISCOVERY_INVALID" {
+		t.Fatalf("invalid archive handling: %+v %v", d, err)
+	}
+}
+
+func TestFrozenLifecycleCountsAndQueue(t *testing.T) {
+	ctx, open := testSchema(t)
+	db := open()
+	defer db.Close()
+	s := Store{DB: db}
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	add := func(name string) shield.Candidate {
+		t.Helper()
+		c := shield.Candidate{ObservedAt: at, Pair: shield.Pair{PairAddress: name, BaseToken: shield.Token{Address: shield.USDC, Symbol: name}}}
+		raw, err := json.Marshal(c.Pair)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = db.QueryRowContext(ctx, "INSERT INTO market_events(source,event_key,kind,observed_at,payload) VALUES('discovery',$1,'pool.discovered',$2,$3) RETURNING sequence", name, at, raw).Scan(&c.Sequence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	a, b := add("a"), add("b")
+	initial, err := s.Tokens(ctx, 0, nil, nil, 1, "PENDING")
+	if err != nil || !initial.More || initial.Counts.Scanning != 2 || len(initial.Pending) != 1 || initial.Pending[0].Sequence != a.Sequence {
+		t.Fatalf("queue: %+v %v", initial, err)
+	}
+	if err = s.saveScreen(ctx, b, shield.Evidence{DecisionAt: at}, 0); err != nil {
+		t.Fatal(err)
+	}
+	add("c")
+	next, err := s.Tokens(ctx, initial.Next, &initial.Through, &initial.DiscoveryThrough, 1, "PENDING")
+	if err != nil || next.More || next.Counts != initial.Counts || len(next.Pending) != 1 || next.Pending[0].Sequence != b.Sequence {
+		t.Fatalf("queue changed across pages: %+v %v", next, err)
+	}
+	current, err := s.Tokens(ctx, 0, nil, nil, 5, "BLOCK")
+	if err != nil || current.Counts.Scanning != 2 || current.Counts.Rejected != 1 || len(current.Tokens) != 1 || len(current.Recent) != 1 || current.Recent[0].Snapshot != current.Tokens[0].Snapshot {
+		t.Fatalf("counts or feed: %+v %v", current, err)
+	}
+}
