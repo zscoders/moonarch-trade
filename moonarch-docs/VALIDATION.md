@@ -340,3 +340,19 @@ Through screen 6,532, AR-Shield v4 screened 12 distinct discoveries and recorded
 The database-backed Go race suite, nine Python research tests, frontend lint, production build and GitHub Actions workflow lint passed locally. The production Compose smoke used an isolated PostgreSQL database, synthetic credentials and local ARM64 images. The API was made ready before starting the web service that shares its control volume. All five services started. The web terminal and its scanner proxy both returned HTTP 200, and PostgreSQL could list the freshly generated backup. The GitHub-hosted amd64 release and the VPS remain untested until publication and deployment.
 
 At 00:42 WIB the Codex browser showed a streaming Paper scanner with 569 discovered pools, including 60 small-cap and 125 mid-cap at discovery. The latest results covered 274 blocked pools, with 295 awaiting their first completed screen and no open Paper position. Discovery, completed screening and portfolio updates are counted separately.
+
+### Small-cap and mid-cap Paper screening · 8 December 2026
+
+At screen 6,540, the latest captured pair per discovery included 21 pools with a reported cap of $100k to below $1M. Five met the former $100k reported liquidity floor. Nineteen met the new cap-dependent floor. Among the 22 pools with $1M–$50M cap, 20 met either floor. These figures cover the liquidity check alone.
+
+At screen/quote watermarks 6,540/51,955, the research exporter reproduced all 16 recent archived verdicts. Re-evaluating those observations under v5 verified a bounded pricing boost on three pools. One exceeded funded reserves. Four retained an unsupported variant. All 16 still had a full BLOCK. Repeat with `docker compose exec -T research research-export -latest -screens 6540 -quotes 51955 -evaluate-rule ar-shield/5`.
+
+The rebuilt terminal displayed discovered pools, both cap bands and the first-screen queue in the Codex browser. At 00:43 WIB, screen 6,559, the terminal API reported 749 unique discovered pools, 60 small-cap and 179 mid-cap at discovery, 474 awaiting their first full screen and 275 screened with BLOCK. The live feed screened BP at $2.42M cap and Suzy at $421k. BP had redeemable LP supply. Suzy failed the pool-variant, organic-buy, price-impact and round-trip checks. The virtual ledger recorded zero buys.
+
+At 00:45:19 WIB the scanner reported 1,401 distinct discoveries, 126 small-cap and 358 mid-cap at discovery. Of those 1,401, 282 had a completed security screen and 1,119 awaited their first. Raydium catalogue membership reached 1,012 pools and Orca membership reached 119. These source counts can overlap earlier listings. Eighteen v5 screens had completed with zero PASS and the Paper buy ledger remained empty. The Orca catalogue client identified itself as Moonarch and successfully checkpointed the next page. Market and Shield regressions, the PostgreSQL workspace suite, Go vet and the production frontend build passed.
+
+### Scanner delivery in Paper and Live Market · 8 December 2026
+
+With the old scanner polling every four seconds, the median interval between the last 25 v4 screen timestamps was 43.2 seconds. The new terminal receives discoveries and completed screens on its portfolio stream. In the final two-client capture, discovery 1,095,200 arrived 295 ms after its archive timestamp in Paper and 297 ms in Live Market. Screen 6,558 arrived 339 ms and 347 ms after its decision timestamp. An earlier capture of screen 6,555 took 1,522 ms and 1,561 ms. These observations measure local delivery after recording, not exchange-to-browser latency.
+
+At 00:45:04 WIB the terminal reported 1,288 distinct locally discovered pools, including 105 small-cap and 328 mid-cap at discovery. Of those 1,288 pools, 1,007 awaited their first screen and 281 had a latest BLOCK. The Paper ledger contained no BUY. The final build and Go suite passed. The scanner showed Streaming on both workspaces in the Codex browser.

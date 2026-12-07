@@ -49,7 +49,6 @@ func (r Reader) get(ctx context.Context, url string, target any) error {
 		return err
 	}
 	req.Header.Set("User-Agent", "moonarch.trade/1.0 (+https://moonarch.trade)")
-	req.Header.Set("User-Agent", "moonarch.trade/1.0 (+https://moonarch.trade)")
 	req.Header.Set("Accept", "application/json")
 	return fetch(r.Client, req, target)
 }
