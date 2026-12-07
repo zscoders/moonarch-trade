@@ -60,8 +60,17 @@ jobs:
     permissions:
       contents: read
       packages: read
+    env:
+      API_IMAGE: ${{ needs.publish.outputs.api }}
+      WEB_IMAGE: ${{ needs.publish.outputs.web }}
+      RESEARCH_IMAGE: ${{ needs.publish.outputs.research }}
+      DB_IMAGE: ${{ needs.publish.outputs.db }}
     steps:
       - uses: actions/checkout@v4
+      - name: Validate production Compose
+        env:
+          POSTGRES_PASSWORD: validation-only
+        run: docker compose -f deploy/compose.yaml config --quiet
       - name: Activate verified release over SSH
         env:
           VPS_HOST: ${{ vars.VPS_HOST || '43.173.38.125' }}
@@ -69,10 +78,6 @@ jobs:
           VPS_PORT: ${{ vars.VPS_PORT || '22' }}
           VPS_PASSWORD: ${{ secrets.VPS_PASSWORD }}
           GH_TOKEN: ${{ github.token }}
-          API_IMAGE: ${{ needs.publish.outputs.api }}
-          WEB_IMAGE: ${{ needs.publish.outputs.web }}
-          RESEARCH_IMAGE: ${{ needs.publish.outputs.research }}
-          DB_IMAGE: ${{ needs.publish.outputs.db }}
         run: |
           set -euo pipefail
           umask 077
@@ -86,7 +91,7 @@ jobs:
                 -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519
                 -o "UserKnownHostsFile=$hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
           server="$VPS_USER@$VPS_HOST"
-          upload=$(ssh "${opts[@]}" -p "$VPS_PORT" "$server" 'umask 077; mktemp -d /opt/moonarch/incoming.XXXXXXXX')
+          upload=$(ssh "${opts[@]}" -p "$VPS_PORT" "$server" 'bash -s' < deploy/prepare-upload.sh)
           [[ "$upload" =~ ^/opt/moonarch/incoming\.[[:alnum:]]+$ ]]
           release="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           printf 'API_IMAGE=%s\nWEB_IMAGE=%s\nRESEARCH_IMAGE=%s\nDB_IMAGE=%s\n' "$API_IMAGE" "$WEB_IMAGE" "$RESEARCH_IMAGE" "$DB_IMAGE" > "$RUNNER_TEMP/images.env"
