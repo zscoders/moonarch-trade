@@ -12,7 +12,7 @@ jobs:
     uses: ./.github/workflows/frontend.yml
   publish:
     needs: [backend, frontend]
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.PRODUCTION_AUTO_DEPLOY == 'true')
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -81,6 +81,13 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            main_ref=$(git ls-remote --exit-code origin refs/heads/main)
+            if [[ "${main_ref%%$'\t'*}" != "$GITHUB_SHA" ]]; then
+              echo "::notice::A newer commit is on main. Skipping this deployment."
+              exit 0
+            fi
+          fi
           [[ "$VPS_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ && "$VPS_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$VPS_PORT" =~ ^[0-9]{1,5}$ ]]
           actor_pattern='^[a-zA-Z0-9-]+(\[bot\])?$'
           [[ "$GITHUB_ACTOR" =~ $actor_pattern ]]

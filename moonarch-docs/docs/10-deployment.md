@@ -26,7 +26,7 @@ The root workflow **Release Moonarch** tests the selected main commit, builds th
 
 ### One-time VPS setup
 
-On the Ubuntu VPS install Docker Engine with the Compose v2 plugin, curl and flock. The SSH deploy identity must have access to Docker and own the deployment directory. For the existing ubuntu account, provision the directories with:
+On the Ubuntu VPS, provide `curl` and `flock`. The activation script uses the installed Docker CLI and Compose plugin. If either is missing, it installs the required Ubuntu packages through non-interactive sudo. An existing Docker CE installation uses its own Compose plugin package. The deploy user needs access to the Docker daemon directly or through `sudo -n`. On hosts with restricted sudo, provision Docker and daemon access before the first release. For the existing ubuntu account, provision the directories with:
 
 ```sh
 sudo install -d -m 0700 -o ubuntu -g ubuntu /opt/moonarch
@@ -40,7 +40,7 @@ Run the file creation command only on first setup. Populate the file on the VPS 
 
 Create the GitHub Environment `production` with a main branch restriction. Set the environment secret `VPS_PASSWORD` to the deploy user's SSH password. The workflow defaults to `ubuntu@43.173.38.125:22`. Its OpenSSH client verifies the VPS Ed25519 public key recorded in `deploy/ssh_known_hosts` before sending credentials. The key was matched against the operator's VPS console. To rotate the host key, verify the new public key in the provider console and update the tracked entry. If the VPS address, port or user changes, set the corresponding environment variables `VPS_HOST`, `VPS_PORT` or `VPS_USER`. For a nonstandard port use `[host]:port` in the host entry. Configure the repository to allow the publish job to write its GHCR packages and the deploy job to read them. Application credentials live on the VPS. The registry login uses the short-lived job token.
 
-Run **Actions → Release Moonarch → Run workflow** on main for the first release. Pushes to main run CI by default. To deploy successful main builds automatically later, set the **repository variable** `PRODUCTION_AUTO_DEPLOY=true`. Environment reviewers can approve deployment after CI and publishing.
+Each push to `main` runs backend and frontend CI. When both pass, the workflow publishes images and deploys the commit to the production VPS. A queued push that has been superseded skips activation. GitHub applies any configured production environment approvals before deployment. To trigger a manual release, select **Actions → Release Moonarch → Run workflow** on `main`.
 
 ### Health and recovery
 

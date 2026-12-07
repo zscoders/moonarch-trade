@@ -14,14 +14,52 @@ mkdir -p "$root/releases" "$root/backups"
 export DOCKER_CONFIG
 DOCKER_CONFIG=$(mktemp -d)
 trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
-docker login ghcr.io -u "$actor" --password-stdin >/dev/null
+# SSH sessions can omit the directory containing a system-wide or Snap CLI.
+export PATH="$PATH:/usr/local/bin:/usr/bin:/snap/bin"
+prepare_docker() {
+  local packages=()
+  if ! command -v docker >/dev/null; then
+    packages+=(docker.io)
+  fi
+  if ! docker compose version >/dev/null 2>&1; then
+    if [[ $(dpkg-query -W -f='${Status}' docker-ce-cli 2>/dev/null) == 'install ok installed' ]]; then
+      packages+=(docker-compose-plugin)
+    else
+      packages+=(docker-compose-v2)
+    fi
+  fi
+  if (( ${#packages[@]} )); then
+    (
+      . /etc/os-release
+      [[ "$ID" == ubuntu ]] || { echo 'Install Docker Engine and the Compose plugin on the VPS.' >&2; exit 1; }
+      umask 022
+      echo "Installing missing Docker packages: ${packages[*]}"
+      sudo -n apt-get -o DPkg::Lock::Timeout=120 update
+      sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=120 --no-remove -y install "${packages[@]}"
+    )
+  fi
+  local binary
+  binary=$(command -v docker)
+  docker_cli=("$binary" --config "$DOCKER_CONFIG")
+  if ! "${docker_cli[@]}" info >/dev/null 2>&1; then
+    docker_cli=(sudo -n "$binary" --config "$DOCKER_CONFIG")
+    if ! "${docker_cli[@]}" info >/dev/null 2>&1; then
+      sudo -n systemctl start docker
+      "${docker_cli[@]}" info >/dev/null
+    fi
+  fi
+  "${docker_cli[@]}" compose version
+}
+# Preserve the registry token on stdin until Docker consumes it.
+prepare_docker </dev/null
+"${docker_cli[@]}" login ghcr.io -u "$actor" --password-stdin >/dev/null
 target="$root/releases/$release"
 mv -T "$incoming" "$target"
 previous=$(readlink -f "$root/current" || true)
 stack() {
   local directory=$1
   shift
-  docker compose -p moonarch-production --env-file "$settings" --env-file "$directory/images.env" -f "$directory/compose.yaml" "$@"
+  "${docker_cli[@]}" compose -p moonarch-production --env-file "$settings" --env-file "$directory/images.env" -f "$directory/compose.yaml" "$@"
 }
 healthy() {
   # Initialize the API-owned control volume before the read-only web mount.
