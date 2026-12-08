@@ -203,7 +203,9 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 	if strategy == paper.CandidatePolicy && decision.InProfile() {
 		_, strict := screeningProbe(d.Evidence, mint)
 		switch {
-		case !sample && !strict:
+		case d.Report.Features["maxImpactBps"] > shield.MaxEntryImpactBps:
+			decision.Reason = "PRICE_IMPACT"
+		case !strict:
 			decision.Reason = "ENTRY_GATE"
 		case prediction.String == "BUY" && (reason.String == "QUALIFIED" || reason.String == "PAPER_MODEL_TRIAL"):
 			decision.Reason = "QUALIFIED"
@@ -259,8 +261,10 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 		now := time.Now().UTC()
 		qty, valid := paper.SizedEntryQuotes(buy, reverse, mint, entryCost, now)
 		fresh := paper.FreshScreen(d.Evidence, now)
-		if sample {
+		if strategy == paper.SamplePolicy {
 			qty, valid = paper.SimulationQuotes(buy, reverse, mint, entryCost, now)
+		}
+		if sample {
 			fresh = paper.SampleReady(d.Report, d.Evidence, now)
 		}
 		if decision.Reason == "QUALIFIED" && (!valid || !fresh) {
@@ -301,11 +305,19 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 				return err
 			}
 			profile := "micro/1"
+			var entryCap *float64
 			if strategy == paper.CandidatePolicy {
-				profile = exitGrowthProfile
+				profile = exitAdaptiveProfile
+				ev := d.Evidence
+				pair := ev.Pair
+				if ev.Issues["dex"] == "" && pair.ChainID == "solana" && pair.BaseToken.Address == mint &&
+					pair.PairAddress == d.Report.Pool && pair.DexID == d.Report.DEX && pair.MarketCap != nil && *pair.MarketCap > 0 &&
+					paper.Fresh(ev.PairAt, ev.DecisionAt, 90*time.Second) && paper.Fresh(ev.PairAt, buy.ReceivedAt, 90*time.Second) {
+					entryCap = pair.MarketCap
+				}
 			}
-			err = tx.QueryRowContext(ctx, `INSERT INTO paper_positions(session_id,screen_id,discovery,mint,symbol,state,quantity,entry_quote,entry_probe,entry_notional,exit_profile,simulation_screen)
- VALUES($1,$2,$3,$4,$5,'BUY_PENDING',$6,$7,$8,$9,$10,$11) RETURNING id`, e.ID, id, d.Discovery.Sequence, mint, d.Report.Symbol, qty, b, v, entryCost, profile, sample).Scan(&pos)
+			err = tx.QueryRowContext(ctx, `INSERT INTO paper_positions(session_id,screen_id,discovery,mint,symbol,state,quantity,entry_quote,entry_probe,entry_notional,exit_profile,simulation_screen,entry_cap_usd)
+ VALUES($1,$2,$3,$4,$5,'BUY_PENDING',$6,$7,$8,$9,$10,$11,$12) RETURNING id`, e.ID, id, d.Discovery.Sequence, mint, d.Report.Symbol, qty, b, v, entryCost, profile, sample, entryCap).Scan(&pos)
 			if err != nil {
 				return err
 			}

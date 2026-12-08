@@ -26,11 +26,13 @@ func (q *switchDuringQuote) PaperQuote(ctx context.Context, in, out, amount stri
 
 func TestPaperStrategySwitchAndModelDecisions(t *testing.T) {
 	for _, buyReason := range []string{"QUALIFIED", "PAPER_MODEL_TRIAL"} {
-		t.Run(buyReason, func(t *testing.T) { checkModelDecision(t, buyReason) })
+		for _, mode := range []string{"PAPER", "SHADOW"} {
+			t.Run(mode+"/"+buyReason, func(t *testing.T) { checkModelDecision(t, buyReason, mode) })
+		}
 	}
 }
 
-func checkModelDecision(t *testing.T, buyReason string) {
+func checkModelDecision(t *testing.T, buyReason, mode string) {
 	ctx, open := testSchema(t)
 	s := Store{DB: open()}
 	defer func() { s.DB.Close() }()
@@ -40,9 +42,13 @@ func checkModelDecision(t *testing.T, buyReason string) {
 			t.Fatal(err)
 		}
 	}
-	session, err := s.Session(ctx, "PAPER")
+	session, err := s.Session(ctx, mode)
 	check(err)
-	shadow, err := s.Session(ctx, "SHADOW")
+	otherMode := "SHADOW"
+	if mode == otherMode {
+		otherMode = "PAPER"
+	}
+	other, err := s.Session(ctx, otherMode)
 	check(err)
 	command := func(action, strategy string) PaperCommand {
 		t.Helper()
@@ -50,19 +56,21 @@ func checkModelDecision(t *testing.T, buyReason string) {
 		check(err)
 		return PaperCommand{Session: session.ID, Key: uuid.NewString(), Action: action, Strategy: strategy, Expected: p.Version}
 	}
-	check(paperSimulator(t, s).AuditPaper(ctx, true))
-	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{}))
+	engine := Simulator{s, session.ID}
+	check(engine.AuditPaper(ctx, true))
+	check(s.Command(ctx, command("set-strategy", paper.Policy)))
+	check(engine.exitTick(ctx, CycleQuote{}))
 	check(s.Command(ctx, command("resume", "")))
 	// A switch while entry quotes are outstanding invalidates that worker's decision.
 	id := SeedPaperCandidate(t, s, ctx)
 	change := command("set-strategy", paper.CandidatePolicy)
 	otherSession := change
-	otherSession.Session = shadow.ID
+	otherSession.Session = other.ID
 	otherSession.Expected = 0
 	if !errors.Is(s.Command(ctx, otherSession), ErrConflict) {
-		t.Fatal("Shadow accepted a stale command")
+		t.Fatal("other session accepted a stale command")
 	}
-	check(paperSimulator(t, s).entry(ctx, &switchDuringQuote{switchOnce: func() { check(s.Command(ctx, change)) }}))
+	check(engine.entry(ctx, &switchDuringQuote{switchOnce: func() { check(s.Command(ctx, change)) }}))
 	check(s.Command(ctx, change)) // Retrying a delivered command is safe.
 	changed := change
 	changed.Strategy = paper.Policy
@@ -75,6 +83,7 @@ func checkModelDecision(t *testing.T, buyReason string) {
 	}
 	check(s.DB.Close())
 	s = Store{DB: open()}
+	engine = Simulator{s, session.ID}
 	p, err := s.Portfolio(ctx, session.ID)
 	check(err)
 	if p.Strategy != paper.CandidatePolicy || p.State != "RUNNING" || p.LocalDecisions != 0 || p.Active != 0 {
@@ -115,7 +124,7 @@ func checkModelDecision(t *testing.T, buyReason string) {
 	run("in_sample", id, "-2 seconds")
 	predict("in_sample", "BUY", buyReason)
 	run("prior", 0, "-1 second")
-	check(paperSimulator(t, s).entry(ctx, CycleQuote{}))
+	check(engine.entry(ctx, CycleQuote{}))
 	p, err = s.Portfolio(ctx, session.ID)
 	check(err)
 	if p.LocalDecisions != 0 {
@@ -125,47 +134,79 @@ func checkModelDecision(t *testing.T, buyReason string) {
 		t.Fatalf("model with no eligible samples reported usable coverage: %+v", ready)
 	}
 	predict("prior", "WAIT", "CALIBRATION_INCOMPLETE")
-	check(paperSimulator(t, s).entry(ctx, CycleQuote{}))
+	check(engine.entry(ctx, CycleQuote{}))
 	var action, reason, policy, model string
 	check(s.DB.QueryRowContext(ctx, "SELECT action,reason,policy,research_run FROM paper_decisions WHERE screen_id=$1", id).Scan(&action, &reason, &policy, &model))
 	if action != "WAIT" || reason != "CALIBRATION_INCOMPLETE" || policy != paper.CandidatePolicy || model != "prior" {
 		t.Fatal("wrong AR-S2 wait decision", action, reason, policy, model)
 	}
+	if buyReason == "PAPER_MODEL_TRIAL" {
+		// A saved BUY from an older model may have used the sampler's wider gate.
+		originalEvidence := ev
+		ev.Trace = nil
+		buys, sells := int64(2), int64(1)
+		ev.Pair.Txns = map[string]struct{ Buys, Sells *int64 }{"m5": {Buys: &buys, Sells: &sells}}
+		ev.Quotes = append([]shield.Quote(nil), ev.Quotes...)
+		over, limit := 0.50001, 0.5
+		for _, tc := range []struct {
+			screenImpact *float64
+			want         string
+		}{{&over, "PRICE_IMPACT"}, {&limit, "STALE_OR_UNECONOMIC_QUOTE"}} {
+			ev.Quotes[1].Order.PriceImpact = tc.screenImpact
+			nextScreen()
+			predict("in_sample", "BUY", buyReason)
+			check(engine.entry(ctx, CycleQuote{sellMinimum: "4998000", reverseImpact: &over}))
+			check(s.DB.QueryRowContext(ctx, "SELECT action,reason FROM paper_decisions WHERE screen_id=$1 AND session_id=$2", id, session.ID).Scan(&action, &reason))
+			if action != "WAIT" || reason != tc.want {
+				t.Fatalf("AR-S2 trial impact: got %s / %s, want WAIT / %s", action, reason, tc.want)
+			}
+		}
+		ev = originalEvidence
+	}
 	nextScreen()
 	// The in-sample test run is eligible for this later screen. Only its
 	// prediction for this exact screen can authorize an entry.
 	predict("in_sample", "BUY", buyReason)
-	check(paperSimulator(t, s).entry(ctx, CycleQuote{sellMinimum: "4998000"}))
-	check(paperSimulator(t, s).entry(ctx, CycleQuote{sellMinimum: "4998000"}))
+	check(engine.entry(ctx, CycleQuote{sellMinimum: "4998000"}))
+	check(engine.entry(ctx, CycleQuote{sellMinimum: "4998000"}))
 	var score int
 	check(s.DB.QueryRowContext(ctx, "SELECT action,policy,research_run,score,reason FROM paper_decisions WHERE screen_id=$1", id).Scan(&action, &policy, &model, &score, &reason))
 	if action != "BUY" || policy != paper.CandidatePolicy || model != "in_sample" || score >= 85 || reason != buyReason {
 		t.Fatalf("distinct model entry: %s %s %s %d", action, policy, model, score)
 	}
-	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{}))
+	check(engine.exitTick(ctx, CycleQuote{}))
 	p, err = s.Portfolio(ctx, session.ID)
 	check(err)
 	if p.Growth == nil || p.Growth.SlotsUsed != 1 || p.Growth.NextEntry != 0 || *p.Cash != "3000000" || *p.Reserve != "20000000" || *p.Exposure != "5000000" {
 		t.Fatalf("incorrect five-USDC paper position: %+v", p.Growth)
 	}
+	var opened []struct {
+		ExitProfile string
+		EntryCapUSD *float64
+	}
+	check(json.Unmarshal(p.Rows, &opened))
+	if len(opened) != 1 || opened[0].ExitProfile != exitAdaptiveProfile || opened[0].EntryCapUSD == nil || *opened[0].EntryCapUSD != *ev.Pair.MarketCap {
+		t.Fatalf("adaptive entry missing its original market cap: %s", p.Rows)
+	}
 	if perf := p.Growth.ModelPerformance; perf == nil || *perf != (ModelPerformance{Open: 1}) {
 		t.Fatalf("wrong open model performance: %+v", perf)
 	}
 	check(s.Command(ctx, command("set-strategy", paper.Policy)))
-	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{sellMinimum: "15003000"}))
-	check(paperSimulator(t, s).exitTick(ctx, CycleQuote{}))
-	check(paperSimulator(t, s).AuditPaper(ctx, false))
+	check(engine.exitTick(ctx, CycleQuote{sellMinimum: "7552509"}))
+	check(engine.exitTick(ctx, CycleQuote{sellMinimum: "7552510"}))
+	check(engine.exitTick(ctx, CycleQuote{}))
+	check(engine.AuditPaper(ctx, false))
 	p, err = s.Portfolio(ctx, session.ID)
 	check(err)
 	var recent []struct{ Policy, ResearchRun string }
 	check(json.Unmarshal(p.Recent, &recent))
-	if p.Strategy != paper.Policy || p.Active != 0 || p.Closed != 1 || p.Fault != "" || len(recent) != 1 || recent[0].Policy != paper.CandidatePolicy || recent[0].ResearchRun != "in_sample" || *p.Realized != "10001000" || p.Growth.PositionsAboveTarget != 1 {
+	if p.Strategy != paper.Policy || p.Active != 0 || p.Closed != 1 || p.Fault != "" || len(recent) != 1 || recent[0].Policy != paper.CandidatePolicy || recent[0].ResearchRun != "in_sample" || *p.Realized != "2550510" || p.Growth.ReturnProfileClosed != 1 || p.Growth.ReturnTargetHits != 1 {
 		t.Fatalf("incorrect exit attribution %s %s %s", p.Strategy, p.Fault, p.Recent)
 	}
 	check(s.Command(ctx, command("set-strategy", paper.CandidatePolicy)))
 	p, err = s.Portfolio(ctx, session.ID)
 	check(err)
-	if perf := p.Growth.ModelPerformance; perf == nil || *perf != (ModelPerformance{Closed: 1, Wins: 1, Net: 10_001_000}) {
+	if perf := p.Growth.ModelPerformance; perf == nil || *perf != (ModelPerformance{Closed: 1, Wins: 1, Net: 2_550_510}) {
 		t.Fatalf("wrong closed model performance: %+v", perf)
 	}
 }

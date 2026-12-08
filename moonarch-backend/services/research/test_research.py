@@ -10,7 +10,7 @@ def screen(i, start):
     regime = i % 4
     value = [1_120_000, 961_000, 490_000, 1_007_000][regime]
     return dict(id=i+1, pool=i%5, mint=str(i%5), symbol="TEST", at=stamp(start),
-                features={"netVolumeFlow1h": [1, -.2, -1, .1][regime], "momentum_m5": regime},
+                features={"netVolumeFlow1h": [1, -.2, -1, .1][regime], "momentum_m5": regime, "maxImpactBps": 50},
                 verified=True, shield="PASS", entryGate=True, signal=str(i), quantity="100", s1=regime!=3,
                 path=[dict(tick=t, at=stamp(start+t*15+.2), issue="", proceeds=str(value)) for t in range(1,13)])
 
@@ -76,11 +76,33 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(report["status"],"COLLECTING")
         self.assertIsNone(model)
 
+    def test_single_class_risk_uses_disjoint_history_and_keeps_censored_rows_out(self):
+        rows = dataset([screen(i, 1000+250*i) for i in range(80)])
+        history, train, cal, test = rows[:24], rows[24:48], rows[48:64], rows[64:]
+        boundary, cal_start, test_start = train[0]["start"], cal[0]["start"], test[0]["start"]
+        for row in cal:
+            row["risk"] = 0
+        cal[0]["risk"] = None
+        cal[-1].update(risk=1, risk_end=test_start-15)
+        history[-1]["risk_end"] = boundary-15
+        baseline = fit(train, cal, cal_start, test_start)
+        fixed = fit(train, cal, cal_start, test_start, history)
+        risk = fixed["heads"]["risk"]
+        self.assertEqual(baseline["heads"]["risk"]["state"], "UNCALIBRATED")
+        self.assertEqual((risk["state"],risk["riskSplit"],risk["fitBefore"]), ("CALIBRATED","prior_page",boundary))
+        self.assertEqual((risk["train"],risk["calibration"],risk["calibrationPositives"]), (23,38,6))
+        self.assertEqual((risk["recentCalibration"],risk["recentPositives"]), (14,0))
+        self.assertEqual(baseline["heads"]["alpha"], fixed["heads"]["alpha"])
+        self.assertEqual(baseline["heads"]["exit"], fixed["heads"]["exit"])
+        for r in history:
+            r["risk"] = 0
+        self.assertEqual(fit(train,cal,cal_start,test_start,history)["heads"]["risk"]["state"], "UNCALIBRATED")
+
     def test_trial_learns_from_prior_probes_and_only_executes_eligible_screens(self):
         rows = dataset([screen(i, 20_000 + 250*i) for i in range(96)])
         for r in rows:
             r["entryGate"] = False
-            r["features"].update(maxImpactBps=60, roundTripCostBps=80)
+            r["features"].update(maxImpactBps=50, roundTripCostBps=80)
         model = fit(rows[:60], rows[60:80], rows[60]["start"], rows[80]["start"])
         self.assertEqual(model["eligibleTraining"], 0)
         self.assertEqual(model["paperTrial"]["probes"], 60)
@@ -92,6 +114,9 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual({p["action"] for p in results}, {"BUY", "WAIT"})
         self.assertTrue(all(p["reason"] == "PAPER_MODEL_TRIAL" for p in results if p["action"] == "BUY"))
         self.assertEqual(results[0]["action"], "BUY")
+        test[0]["features"]["maxImpactBps"] = 50.001
+        self.assertEqual(predictions(model,test[:1])[0]["action"], "WAIT")
+        test[0]["features"]["maxImpactBps"] = 50
         self.assertEqual(results[-1], predictions(model, test[-1:], context=test[:-1])[0])
         self.assertGreaterEqual(results[-1]["trialPeerMints"], 3)
         for r in test[1:]:

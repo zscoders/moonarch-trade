@@ -56,6 +56,10 @@ type Portfolio struct {
 }
 
 type PaperGrowth struct {
+	ReturnTargetPct      int               `json:"returnTargetPct,omitempty"`
+	MaxReturnMultiple    int               `json:"maxReturnMultiple,omitempty"`
+	ReturnProfileClosed  int               `json:"returnProfileClosed"`
+	ReturnTargetHits     int               `json:"returnTargetHits"`
 	ModelSupport         *TrainingSupport  `json:"modelSupport,omitempty"`
 	ModelPerformance     *ModelPerformance `json:"modelPerformance,omitempty"`
 	SettledEquity        int64             `json:"settledEquity,string"`
@@ -86,7 +90,8 @@ type ModelPerformance struct {
 
 // Enrich only the positions on the requested page. Use the entry screen and the
 // last pool screen recorded by the exit quote time, including for historical pages.
-const positionMarkets = ` LEFT JOIN token_security_snapshots origin ON origin.id=(p.payload->>'screen')::bigint
+const positionMarkets = ` LEFT JOIN paper_positions entry ON entry.id=(p.payload->>'id')::bigint
+ LEFT JOIN token_security_snapshots origin ON origin.id=(p.payload->>'screen')::bigint
  LEFT JOIN LATERAL (
    SELECT jsonb_object_agg(ref.field, jsonb_build_object('usd', e.pair->'marketCap', 'at', e."pairAt")) AS markets
    FROM (VALUES ('entryMarket', origin.id), ('exitMarket', (
@@ -103,7 +108,7 @@ const positionMarkets = ` LEFT JOIN token_security_snapshots origin ON origin.id
      AND e."pairAt" BETWEEN s.observed_at-interval '90 seconds' AND s.observed_at
  ) caps ON true`
 
-const positionPayload = `p.payload || coalesce(caps.markets,'{}'::jsonb)`
+const positionPayload = `p.payload || coalesce(caps.markets,'{}'::jsonb) || jsonb_strip_nulls(jsonb_build_object('entryCapUsd',entry.entry_cap_usd))`
 
 func (s Store) Portfolio(ctx context.Context, session string) (Portfolio, error) {
 	p := Portfolio{Session: session, AsOf: time.Now().UTC(), State: "OBSERVING", Rows: json.RawMessage("[]"), Recent: json.RawMessage("[]"), Ledger: json.RawMessage("[]"), History: json.RawMessage("[]"), Decisions: json.RawMessage("[]")}
@@ -120,15 +125,18 @@ func (s Store) Portfolio(ctx context.Context, session string) (Portfolio, error)
 	if err != nil {
 		return p, err
 	}
-	growth := PaperGrowth{ProfitTargetMin: 5_000_000, ProfitTargetMax: 10_000_000, Milestone: 100_000_000}
+	growth := PaperGrowth{ProfitTargetMin: 5_000_000, ProfitTargetMax: 10_000_000, Milestone: 100_000_000, ReturnTargetPct: paperTargetPct, MaxReturnMultiple: maxReturnMultiple}
 	err = tx.QueryRowContext(ctx, `SELECT e.strategy,e.state,e.version,e.fault,e.exit_heartbeat,e.recovered_at,e.last_audit,
  b.cash::text,b.reserve::text,b.fees::text,b.realized::text,b.expenses::text,
  cap.equity::text,cap.exposure::text,cl.closed,(SELECT count(*) FROM paper_decisions WHERE session_id=$1),coalesce((SELECT max(sequence) FROM paper_events WHERE session_id=$1),0),
- cap.settled,cap.next_entry,cap.slots,cap.slot_limit,cl.at_target,cl.above_target
+ cap.settled,cap.next_entry,cap.slots,cap.slot_limit,cl.at_target,cl.above_target,cl.return_closed,cl.return_hits
  FROM paper_engine e JOIN paper_balances b USING(session_id) JOIN paper_capacity cap USING(session_id)
- CROSS JOIN LATERAL (SELECT count(*) closed,count(*) FILTER(WHERE realized BETWEEN $2 AND $3) at_target,
- count(*) FILTER(WHERE realized>$3) above_target FROM paper_positions WHERE session_id=e.session_id AND state='CLOSED') cl
- WHERE e.session_id=$1`, session, growth.ProfitTargetMin, growth.ProfitTargetMax).Scan(&p.Strategy, &p.State, &p.Version, &p.Fault, &p.Heartbeat, &p.Recovered, &p.Audit, &p.Cash, &p.Reserve, &p.Fees, &p.Realized, &p.Expenses, &p.Equity, &p.Exposure, &p.Closed, &p.LocalDecisions, &p.Sequence, &growth.SettledEquity, &growth.NextEntry, &growth.SlotsUsed, &growth.SlotsLimit, &growth.PositionsAtTarget, &growth.PositionsAboveTarget)
+ CROSS JOIN LATERAL (SELECT count(*) closed,count(*) FILTER(WHERE pos.realized BETWEEN $2 AND $3) at_target,
+ count(*) FILTER(WHERE pos.realized>$3) above_target, count(*) FILTER(WHERE exit_profile IN ($4,$6)) return_closed,
+ count(*) FILTER(WHERE exit_profile IN ($4,$6) AND pos.realized::numeric*100>=(entry_notional+buy.fee_cost)*$5::int) return_hits
+ FROM paper_positions pos LEFT JOIN paper_ledger buy ON buy.position_id=pos.id AND buy.side='BUY'
+ WHERE pos.session_id=e.session_id AND state='CLOSED') cl
+ WHERE e.session_id=$1`, session, growth.ProfitTargetMin, growth.ProfitTargetMax, exitReturnProfile, paperTargetPct, exitAdaptiveProfile).Scan(&p.Strategy, &p.State, &p.Version, &p.Fault, &p.Heartbeat, &p.Recovered, &p.Audit, &p.Cash, &p.Reserve, &p.Fees, &p.Realized, &p.Expenses, &p.Equity, &p.Exposure, &p.Closed, &p.LocalDecisions, &p.Sequence, &growth.SettledEquity, &growth.NextEntry, &growth.SlotsUsed, &growth.SlotsLimit, &growth.PositionsAtTarget, &growth.PositionsAboveTarget, &growth.ReturnProfileClosed, &growth.ReturnTargetHits)
 	if err != nil {
 		return p, err
 	}

@@ -26,7 +26,8 @@ def diagnostics(rows, pred, model):
 
 def head_summary(model):
     return {k:{field:v for field,v in head.items() if field in
-               ("train","calibration","state","positives")} for k,head in model["heads"].items()}
+               ("train","calibration","state","positives","calibrationPositives",
+                "riskSplit","recentCalibration","recentPositives","fitBefore")} for k,head in model["heads"].items()}
 
 
 def compare(rows, pred):
@@ -68,8 +69,9 @@ def entry_coverage(rows, cutoff):
     return len(eligible), complete
 
 
-def evaluate(records):
+def evaluate(records, risk_history=()):
     rows = dataset(records)
+    history = dataset(risk_history)
     observed = [seconds(p["at"]) for r in rows for p in r["path"]]
     # Coverage starts with the first observed research lane. Earlier screens
     # remain in the manifest and coverage counts. The end allows all 12 ticks.
@@ -101,7 +103,7 @@ def evaluate(records):
                     r.update(alpha=None, net=None, end=None, outcome="CENSORED")
                 if r["risk_end"] is not None and r["risk_end"] >= right:
                     r.update(risk=None, risk_end=None)
-        model = fit(train,cal,cal_start,left)
+        model = fit(train,cal,cal_start,left,history)
         prior = [r for r in rows if r["start"] < left]
         pred = predictions(model, test, context=prior[-PEER_WINDOW:])
         scores = diagnostics(test,pred,model)

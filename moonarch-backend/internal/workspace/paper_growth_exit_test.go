@@ -43,6 +43,90 @@ func TestGrowthExitRules(t *testing.T) {
 	}
 }
 
+func TestReturnProfileUsesNetGainOnEntryIncludingFee(t *testing.T) {
+	now := time.Now().UTC()
+	p := exposure{Notional: 5_003_347, BuyFee: paper.Fee, Profile: exitReturnProfile, Opened: now}
+	for _, tc := range []struct {
+		net  int64
+		age  time.Duration
+		want string
+	}{
+		{2_552_216, time.Minute, ""},
+		{2_552_217, time.Minute, "TAKE_PROFIT"},
+		{-100_087, time.Minute, "STOP_LOSS"},
+		{100_000, 90 * time.Minute, "TIME_LIMIT"},
+	} {
+		if got := p.priceExit(tc.net, true, now.Add(tc.age)); got != tc.want {
+			t.Errorf("net %d, age %v: got %q, want %q", tc.net, tc.age, got, tc.want)
+		}
+	}
+}
+
+func TestAdaptiveExitUsesMarketEvidenceAndReconcilesActualQuote(t *testing.T) {
+	const cost int64 = 5_000_000
+	const basis = cost + paper.Fee
+	for _, tc := range []struct {
+		name    string
+		cap     int
+		age     time.Duration
+		lastNet int64
+		reason  string
+	}{
+		{"rising cap to tenfold executable value", 200000, 0, 9 * basis, "TAKE_PROFIT"},
+		{"reversal after reaching twice the entry value", 200000, 0, basis * 4 / 5, "TRAILING_STOP"},
+		{"cap did not confirm the move", 125000, 0, basis * 51 / 100, "TAKE_PROFIT"},
+		{"tenfold market cap with smaller executable return", 1000000, 0, basis * 51 / 100, "MARKET_CAP_TARGET"},
+		{"expired market cap", 200000, 2 * time.Minute, basis * 51 / 100, "TAKE_PROFIT"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, open := testSchema(t)
+			s := Store{open()}
+			defer func() { s.DB.Close() }()
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			id, _ := seedGrowthExit(t, ctx, s, "Adaptive", cost)
+			_, err := s.DB.ExecContext(ctx, "UPDATE paper_positions SET exit_profile=$2,entry_cap_usd=100000 WHERE id=$1", id, exitAdaptiveProfile)
+			check(err)
+			step := func(net int64) {
+				t.Helper()
+				check(paperSimulator(t, s).exitTick(ctx, CycleQuote{sellMinimum: strconv.FormatInt(cost+2*paper.Fee+net, 10)}))
+			}
+			step(0) // Reconcile the buy.
+			_, err = s.DB.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report)
+ SELECT s.discovery,s.id,s.mint,s.rule_version,now(),
+ jsonb_set(jsonb_set(s.evidence,'{pair,marketCap}',to_jsonb($2::int)),'{pairAt}',to_jsonb(now()-$3::int*interval '1 second')),
+ jsonb_set(s.report,'{asOf}',to_jsonb(now())) FROM paper_positions p JOIN token_security_snapshots s ON s.id=p.screen_id WHERE p.id=$1`, id, tc.cap, int(tc.age.Seconds()))
+			check(err)
+			if tc.lastNet != basis*51/100 {
+				step(basis * 51 / 100)
+				step(basis) // Full-quantity quote at 2× net position value.
+				var peak int64
+				var state string
+				check(s.DB.QueryRowContext(ctx, "SELECT state,peak_net FROM paper_positions WHERE id=$1", id).Scan(&state, &peak))
+				if state != "OPEN" || peak != basis {
+					t.Fatalf("state=%s peak=%d", state, peak)
+				}
+				check(s.DB.Close())
+				s = Store{open()}
+			}
+			step(tc.lastNet)
+			step(0)
+			step(0)
+			var reason, state string
+			var net, quantity, postings int64
+			check(s.DB.QueryRowContext(ctx, `SELECT p.state,p.exit_reason,p.realized,sum(l.token_delta)::bigint,count(*)
+ FROM paper_positions p JOIN paper_ledger l ON l.position_id=p.id WHERE p.id=$1 GROUP BY p.id`, id).Scan(&state, &reason, &net, &quantity, &postings))
+			if state != "CLOSED" || reason != tc.reason || net != tc.lastNet || quantity != 0 || postings != 2 {
+				t.Fatalf("%s %s net=%d residual=%d postings=%d", state, reason, net, quantity, postings)
+			}
+		})
+	}
+}
+
 // Start after a simulated AR-S2 entry has been durably recorded. Entry selection
 // and market evidence replay have their own tests through the normal entry worker.
 func seedGrowthExit(t *testing.T, ctx context.Context, s Store, symbol string, notional int64) (int64, string) {

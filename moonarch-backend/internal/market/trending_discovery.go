@@ -89,6 +89,7 @@ func (j Jupiter) trendingPools(ctx context.Context, now time.Time, offset int) (
 	}
 	best := map[string]Event{}
 	depth := map[string]float64{}
+	supportedDepth := map[string]bool{}
 	for _, raw := range pairs {
 		var p shield.Pair
 		if json.Unmarshal(raw, &p) != nil || p.ChainID != "solana" || p.DexID == "" || !shield.ValidKey(p.PairAddress) || !shield.ValidKey(p.QuoteToken.Address) ||
@@ -98,12 +99,17 @@ func (j Jupiter) trendingPools(ctx context.Context, now time.Time, offset int) (
 		}
 		mint := p.BaseToken.Address
 		a := admissions[mint]
-		if a == nil || *p.Liquidity.USD < depth[mint] || (*p.Liquidity.USD == depth[mint] && p.PairAddress >= best[mint].Key) {
+		supported := (p.DexID == "pumpswap" || p.DexID == "orca") && *p.Liquidity.USD >= shield.LiquidityFloor(shield.Version, p.MarketCap)
+		if a == nil || (supportedDepth[mint] && !supported) {
+			continue
+		}
+		if supported == supportedDepth[mint] && (*p.Liquidity.USD < depth[mint] || (*p.Liquidity.USD == depth[mint] && p.PairAddress >= best[mint].Key)) {
 			continue
 		}
 		a.PairAt = at
 		best[mint] = Event{Key: p.PairAddress, Kind: "pool.discovered", Cohort: "jupiter_trending_5m", Trending: a, Payload: raw}
 		depth[mint] = *p.Liquidity.USD
+		supportedDepth[mint] = supported
 	}
 	events := make([]Event, 0, len(mints))
 	next := 0

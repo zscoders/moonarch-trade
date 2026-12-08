@@ -127,37 +127,39 @@ func (s *Solana) heliusHolders(ctx context.Context, ep, mint, program string, mi
 			return shield.Holdings{}, err
 		}
 		p := page.Value
-		if page.Context.Slot < minSlot || page.Context.Slot == 0 || (slot != 0 && page.Context.Slot != slot) ||
-			p.Accounts == nil || len(rows)+len(p.Accounts) > maxAccounts {
+		if page.Context.Slot < minSlot || page.Context.Slot == 0 || page.Context.Slot < slot ||
+			p.Accounts == nil || len(rows)+len(p.Accounts) > maxAccounts || used[p.PaginationKey] {
 			return shield.Holdings{}, Issue("HOLDER_SCAN_INCOMPLETE")
+		}
+		if slot != 0 && page.Context.Slot > slot {
+			slot = page.Context.Slot
+			break
 		}
 		slot = page.Context.Slot
 		rows = append(rows, p.Accounts...)
 		if p.PaginationKey == "" {
 			return decodeHolders(rows, mint, program, slot, minSlot)
 		}
-		if len(rows) == maxAccounts && !used[p.PaginationKey] {
-			// A populated page at capacity cannot prove full inventory. Start
-			// over with one bounded, finalized response from the mint index.
-			h, err := s.holders(ctx, ep, mint, program, slot)
-			if err != nil {
-				return shield.Holdings{}, Issue("HOLDER_SCAN_INCOMPLETE")
-			}
-			h.AddressSource = "getProgramAccounts"
-			return h, nil
-		}
 		// Filtered scans can return an empty slice with a continuation key.
 		// Only the absent cursor proves the scan reached the end of the index.
 		if len(p.Accounts) == 0 {
 			emptyPages++
 		}
-		if emptyPages > 2 || used[p.PaginationKey] {
-			return shield.Holdings{}, Issue("HOLDER_SCAN_INCOMPLETE")
+		if len(rows) == maxAccounts || emptyPages > 2 {
+			break
 		}
 		used[p.PaginationKey] = true
 		cfg["paginationKey"] = p.PaginationKey
 		cfg["limit"] = maxAccounts - len(rows)
 	}
+	// The pages could not establish one complete bank. Discard all of them
+	// and require one bounded inventory at or after the newest observed slot.
+	h, err := s.holders(ctx, ep, mint, program, slot)
+	if err != nil {
+		return shield.Holdings{}, Issue("HOLDER_SCAN_INCOMPLETE")
+	}
+	h.AddressSource = "getProgramAccounts"
+	return h, nil
 }
 
 // Re-read candidate accounts and the mint in one finalized RPC response. Historical

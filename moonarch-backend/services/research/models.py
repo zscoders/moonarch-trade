@@ -16,7 +16,8 @@ def available(rows, key, before):
     return [r for r in rows if r[key] is not None and r[end]+EMBARGO < before]
 
 
-PROBE_LIMITS = {"maxImpactBps": 100, "roundTripCostBps": 150}
+ENTRY_IMPACT_BPS = 50
+PROBE_LIMITS = {"maxImpactBps": ENTRY_IMPACT_BPS, "roundTripCostBps": 150}
 PEER_WINDOW = 64
 
 
@@ -33,8 +34,25 @@ def inside(features, bounds):
                                 for k, (lo, hi) in bounds.items())
 
 
-def fit(train_rows, cal_rows, cal_start, test_start):
-    support = [r for r in available(train_rows, "net", cal_start) if r["entryGate"]]
+def risk_partition(train, cal, train_rows, cal_rows, cal_start, test_start, history):
+    split = dict(riskSplit="standard", recentCalibration=len(cal),
+                 recentPositives=sum(r["risk"] for r in cal), fitBefore=cal_start)
+    if not history or not train_rows or all(len({r["risk"] for r in part}) == 2 for part in (train, cal)):
+        return train, cal, split
+    # One fixed earlier page supplies the fit. The entire subsequent prefix
+    # calibrates that same booster. Both outcomes must mature before each cut.
+    boundary = min(r["start"] for r in train_rows)
+    earlier = available([r for r in history if r["start"] < boundary], "risk", boundary)
+    prefix = available(train_rows + cal_rows, "risk", test_start)
+    if all(len(part) >= 4 and len({r["risk"] for r in part}) == 2 for part in (earlier, prefix)):
+        split.update(riskSplit="prior_page", fitBefore=boundary)
+        return earlier, prefix, split
+    return train, cal, split
+
+
+def fit(train_rows, cal_rows, cal_start, test_start, risk_history=()):
+    support = [r for r in available(train_rows, "net", cal_start) if r["entryGate"]
+               and 0 <= r["features"].get("maxImpactBps", np.inf) <= ENTRY_IMPACT_BPS]
     xs = matrix(support)
     bounds = {}
     if len(support) >= 4:
@@ -44,12 +62,16 @@ def fit(train_rows, cal_rows, cal_start, test_start):
             if len(known) >= 4:
                 bounds[name] = [float(known.min()), float(known.max())]
     model = {"features": list(FEATURES), "heads": {}, "eligibleTraining":len(support), "inferenceFrom":test_start,
-             "coverage": bounds}
+             "coverage": bounds, "maxEntryImpactBps": ENTRY_IMPACT_BPS}
     for name in ("risk", "alpha", "exit"):
         target = "net" if name == "exit" else name
         train = available(train_rows, target, cal_start)
         cal = available(cal_rows, target, test_start)
-        head = {"train": len(train), "calibration": len(cal), "state": "INSUFFICIENT"}
+        head = {}
+        if name == "risk":
+            train, cal, head = risk_partition(train, cal, train_rows, cal_rows, cal_start, test_start, risk_history)
+            head["calibrationPositives"] = sum(r["risk"] for r in cal)
+        head.update(train=len(train), calibration=len(cal), state="INSUFFICIENT")
         model["heads"][name] = head
         if len(train) < 4:
             continue
@@ -148,6 +170,8 @@ def predictions(model, rows, context=()):
             reason = "AR_SHIELD_BLOCK"
         elif not r["entryGate"]:
             reason = "ENTRY_GATE"
+        elif "maxEntryImpactBps" in model and not (0 <= r["features"].get("maxImpactBps", np.inf) <= model["maxEntryImpactBps"]):
+            reason = "PRICE_IMPACT_UNVERIFIED_OR_HIGH"
         elif not calibrated or p["mean"] is None:
             reason = "CALIBRATION_INCOMPLETE"
         else:

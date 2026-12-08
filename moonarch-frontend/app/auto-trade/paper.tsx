@@ -19,8 +19,16 @@ export const paperStrategies = [
 export type PaperStrategy = (typeof paperStrategies)[number];
 export const strategyName = (policy: string) => policy.split("/")[0];
 
+function exitTerms(profile?: string) {
+  if (profile === "adaptive-growth/1") return { limits: "+51% then trail to 10× / −2%", hold: "90 min" };
+  if (profile === "paper-growth/2") return { limits: "+51% net / −2%", hold: "90 min" };
+  if (profile === "paper-growth/1") return { limits: "$5–$10 net / −2%", hold: "90 min" };
+  return { limits: "+3% / −2%", hold: "180 s" };
+}
+
 type CapObservation = { usd: number; at: string };
 export type Position = {
+  entryCapUsd?: number;
   entryMarket?: CapObservation;
   exitMarket?: CapObservation;
   lastQuote?: { value: string; at: string; market?: CapObservation };
@@ -72,6 +80,10 @@ export type Desk = {
   realized: string | null;
   fees: string | null;
   growth?: {
+    returnTargetPct?: number;
+    maxReturnMultiple?: number;
+    returnProfileClosed: number;
+    returnTargetHits: number;
     modelSupport?: { hasModel: boolean; eligible: number; hasBounds: boolean; trialProbes?: number };
     modelPerformance?: { open: number; closed: number; wins: number; net: string };
     settledEquity: string;
@@ -481,7 +493,7 @@ export function Trades({
                   </td>
                   {!closed && (
                     <>
-                      <td data-label="TP / SL">{p.exitProfile === "paper-growth/1" ? "$5–$10 net / −2%" : "+3% / −2%"}</td>
+                      <td data-label="TP / SL">{exitTerms(p.exitProfile).limits}</td>
                       <td data-label="Hold">{age}</td>
                     </>
                   )}
@@ -539,13 +551,21 @@ export function Trades({
               <dd>{marketCap.format(selected.entryMarket.usd)} · {quoteTime(selected.entryMarket.at)}</dd>
             </>}
             {exitMarket && <>
-              <dt>Exit market cap</dt>
+              <dt>{closed ? "Exit market cap" : "Observed market cap"}</dt>
               <dd>{marketCap.format(exitMarket.usd)} · {quoteTime(exitMarket.at)}</dd>
+            </>}
+            {selected.entryCapUsd && exitMarket && <>
+              <dt>Market cap relative to entry</dt>
+              <dd>{(exitMarket.usd / selected.entryCapUsd).toFixed(2)}×</dd>
             </>}
             <dt>Exit profile</dt>
             <dd>{selected.exitProfile ?? "micro/1"}</dd>
             <dt>TP / SL / hold limit</dt>
-            <dd>{selected.exitProfile === "paper-growth/1" ? "$5–$10 net / −2% / 90 min" : "+3% / −2% / 180 s"}</dd>
+            <dd>{exitTerms(selected.exitProfile).limits} / {exitTerms(selected.exitProfile).hold}</dd>
+            {selected.exitProfile === "adaptive-growth/1" && <>
+              <dt>Adaptive exit</dt>
+              <dd>At +51% net, hold while market cap is at least 1.5× entry, five-minute price is rising and buys exceed sells. Trail 80% of peak net gain. At 10× market cap, sell if the quote still clears +51%. A 10× net position value also triggers a full exit.</dd>
+            </>}
             {selected.exitProfile === "paper-growth/1" && <>
               <dt>Momentum exit</dt>
               <dd>At $5 net, fresh momentum can extend the hold. The exit threshold follows 80% of peak net profit with a $5 floor, up to the $10 target.</dd>

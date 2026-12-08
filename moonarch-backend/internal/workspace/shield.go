@@ -41,6 +41,27 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
 	var oldSlot uint64
 	var oldSupply string
 	var oldTime sql.NullTime
+	// One turn in eight can revisit the strongest recent executable range.
+	// The observer validated each sell quote at receipt. Compare only a complete
+	// path for the original quantity, using the latest screen of that pool.
+	const volatileScreen = `SELECT s.id FROM research_exit_inputs i
+ JOIN token_security_snapshots s ON s.id=i.screen_id
+ JOIN research_exit_quotes q ON q.screen_id=i.screen_id AND q.quantity=i.quantity::numeric AND q.issue=''
+ WHERE (SELECT coalesce(max(id),0)%8 FROM token_security_snapshots)=4
+ AND EXISTS(SELECT 1 FROM paper_engine WHERE state='RUNNING' AND strategy=$9)
+ AND i.observed_at BETWEEN now()-interval '30 minutes' AND now()-interval '5 minutes'
+ AND s.rule_version=$1 AND (s.sample_eligible OR s.report->>'verdict'='PASS')
+ AND (s.report#>>'{features,maxImpactBps}')::numeric BETWEEN 0 AND $7
+ AND NOT EXISTS(SELECT 1 FROM token_security_snapshots n WHERE n.discovery=s.discovery AND n.id>s.id)
+ AND q.observed_at>=i.observed_at+interval '15 seconds'*q.tick
+ AND q.observed_at<i.observed_at+interval '15 seconds'*(q.tick+1)
+ GROUP BY s.id HAVING count(*)=12 AND min((q.quote#>>'{order,OtherAmountThreshold}')::numeric)>$8
+ AND (max((q.quote#>>'{order,OtherAmountThreshold}')::numeric)-min((q.quote#>>'{order,OtherAmountThreshold}')::numeric))
+       > greatest(0,(s.report#>>'{features,roundTripCostBps}')::numeric)*100+2000
+ ORDER BY max((q.quote#>>'{order,OtherAmountThreshold}')::numeric)-min((q.quote#>>'{order,OtherAmountThreshold}')::numeric) DESC,
+ s.observed_at DESC,s.id DESC LIMIT 1`
+	const screenCost = paper.Notional + paper.Fee
+	const stopProceeds = screenCost + paper.Fee - (screenCost+49)/50
 	err := s.DB.QueryRowContext(ctx, `SELECT e.sequence,e.observed_at,e.payload,coalesce(p.id,0),p.observed_at,coalesce((p.evidence#>>'{chain,slot}')::bigint,0),
  coalesce(p.evidence#>>array['chain','values',e.payload#>>'{baseToken,address}','data','parsed','info','supply'],'')
  FROM market_events e LEFT JOIN research_rescreen_requests req ON req.discovery=e.sequence
@@ -49,9 +70,12 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
     WHERE discovery=e.sequence AND cohort IN ('organic_flow','jupiter_trending_5m')
  ) flow ON true
  LEFT JOIN LATERAL (SELECT id,observed_at,evidence,rule_version,report,sample_eligible FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5,$6) ORDER BY id DESC LIMIT 1) p ON true
- WHERE e.kind='pool.discovered' AND e.source='discovery' AND (p.id IS NULL OR p.rule_version<>$1 OR p.id<=req.after_screen OR p.observed_at<now()-interval '5 minutes')
+ WHERE e.kind='pool.discovered' AND e.source='discovery' AND (p.id IS NULL OR p.rule_version<>$1 OR p.id<=req.after_screen OR p.observed_at<now()-interval '5 minutes'
+ OR (p.observed_at<now()-interval '60 seconds' AND EXISTS(SELECT 1 FROM paper_positions pos
+     WHERE pos.discovery=e.sequence AND pos.state='OPEN' AND pos.exit_profile=$10)))
  ORDER BY EXISTS(SELECT 1 FROM paper_positions pos WHERE pos.discovery=e.sequence AND pos.state<>'CLOSED') DESC,
  (req.discovery IS NOT NULL AND coalesce(p.id,0)<=req.after_screen) DESC,
+ (p.id=(`+volatileScreen+`)) IS TRUE DESC,
  (coalesce((SELECT max(id) FROM token_security_snapshots),0)%8=6 AND
     (p.sample_eligible OR (p.report->'gates' @> '[{"code":"LP_BURNED"}]' AND
      p.report->'gates' @> '[{"code":"MINT_CHECKED"}]' AND p.report->'gates' @> '[{"code":"DEPTH_CHECKED"}]'
@@ -69,7 +93,7 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
   AND flow.last_flow_observation BETWEEN now()-interval '5 minutes' AND now()) DESC,
  (coalesce((SELECT max(id) FROM token_security_snapshots),0)%2=1 AND e.payload->>'dexId' IN ('pumpswap','orca')) DESC,
  (coalesce((SELECT max(id) FROM token_security_snapshots),0)%8 IN (5,7) AND p.id IS NOT NULL) DESC,
- p.observed_at NULLS FIRST,e.sequence LIMIT 1`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
+ p.observed_at NULLS FIRST,e.sequence LIMIT 1`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion, shield.MaxEntryImpactBps, stopProceeds, paper.CandidatePolicy, exitAdaptiveProfile).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

@@ -148,7 +148,7 @@ func EntryQuotes(b, s shield.Quote, mint string, now time.Time) (string, bool) {
 }
 
 func SizedEntryQuotes(b, s shield.Quote, mint string, cost int64, now time.Time) (string, bool) {
-	return entryQuotes(b, s, mint, cost, now, 50)
+	return entryQuotes(b, s, mint, cost, now, shield.MaxEntryImpactBps)
 }
 
 func SimulationQuotes(b, s shield.Quote, mint string, cost int64, now time.Time) (string, bool) {

@@ -199,6 +199,15 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
       : archive;
   const snap = feed?.snapshot;
   const desk = paperDesk.data;
+  const growth = desk?.growth;
+  let growthExit = "—";
+  if (growth?.maxReturnMultiple) {
+    growthExit = `+${growth.returnTargetPct}% then trail to ${growth.maxReturnMultiple}×`;
+  } else if (growth?.returnTargetPct) {
+    growthExit = `+${growth.returnTargetPct}% net`;
+  } else if (growth) {
+    growthExit = `$${amount(growth.profitTargetMin)}–$${amount(growth.profitTargetMax)} net`;
+  }
   const offline = failedMode === mode;
   const stale =
     snap &&
@@ -371,8 +380,8 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
             : ""
         }
         note={
-          desk?.growth
-            ? `Net goal per close · $${amount(desk.growth.profitTargetMin)}–$${amount(desk.growth.profitTargetMax)}`
+          growth && desk?.strategy === paperStrategies[1]
+            ? `Exit per position · ${growthExit}`
             : "After both simulated fill fees"
         }
       />
@@ -469,8 +478,13 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
                 <dd>{amount(desk.growth.modelPerformance.net)} USDC · {desk.growth.modelPerformance.wins} wins</dd>
               </>
             )}
-            <dt>Closed in target range / above</dt>
-            <dd>{desk.growth.positionsAtTarget} / {desk.growth.positionsAboveTarget} · {desk.growth.closedPositions} closed</dd>
+            {desk.growth.returnTargetPct ? <>
+              <dt>AR-S2 positions reaching +{desk.growth.returnTargetPct}% net</dt>
+              <dd>{desk.growth.returnTargetHits} of {desk.growth.returnProfileClosed} closed under this target</dd>
+            </> : <>
+              <dt>Closed in target range / above</dt>
+              <dd>{desk.growth.positionsAtTarget} / {desk.growth.positionsAboveTarget} · {desk.growth.closedPositions} closed</dd>
+            </>}
           </>
         )}
         <dt>Live signer</dt>
@@ -600,7 +614,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
               <thead><tr>{["Policy", "Entry decision", "Net TP / SL", "Max hold", "Workspace"].map(title => <th key={title}>{title}</th>)}</tr></thead>
               <tbody>{paperStrategies.map(policy => <tr key={policy}>
                 <td>{policy}</td><td>{policy === paperStrategies[0] ? "Baseline score ≥85" : policy === paperStrategies[1] ? "Calibrated model BUY" : "Eligible simulation sample"}</td>
-                <td>{desk?.growth && policy === paperStrategies[1] ? "$5–$10 net / −2%" : "+3% / −2%"}</td>
+                <td>{policy === paperStrategies[1] ? `${growthExit} / −2%` : "+3% / −2%"}</td>
                 <td>{desk?.growth && policy === paperStrategies[1] ? "90 min" : "180 s"}</td>
                 <td><Badge tone={desk?.strategy === policy ? "good" : ""}>{!desk ? "Loading…" : desk.strategy === policy ? "Selected" : "Available"}</Badge></td>
               </tr>)}</tbody>

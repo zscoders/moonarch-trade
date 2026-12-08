@@ -59,7 +59,7 @@ Overview and Auto Trade share the [portfolio valuation and streaming contract](1
 
 The Market scanner leads the Paper and Live Market workspaces with a shared feed of completed Solana screens. Show the last twelve events, including rescreens, with observation time in WIB, snapshot identifier, DEX, verdict and blocker detail. The fifteen-minute counters show both events and distinct pools. The Momentum watch table ranks rising markets with more buys than sells, using fresh five-minute DEX observations from $100,000 to $50 million in market cap. A watched coin can show BLOCK and its archived evidence remains accessible. Update the feed every four seconds and show a stale or disconnected state if observations stop.
 
-Only Paper shows settled equity, next executable allocation, used and available slots, and counts of realized position results in the $5–10 net range and above it. Live Market continues to display observations independently of the virtual wallet.
+Paper and Live Market show the active AR-S2 exit policy, next executable allocation and available slots for their respective simulation accounts. Each portfolio counts reconciled positions reaching 51% net gain under percentage-based exits. Position details show the observed market cap relative to the frozen entry cap when both exist, its observation time, the executable valuation and the position’s own exit terms.
 
 The Auto Trade scanner shows newly discovered pools with the archive timestamp in WIB. Discovery and completed AR-Shield decisions have independent watermarks. Both workspaces subscribe on the existing portfolio stream. A reconnect receives the current snapshot, and the HTTP scanner stays available during an interruption.
 

@@ -40,3 +40,4 @@ func SimulationScreen(r Report) bool {
 }
 
 const SimulationImpactBps = 100
+const MaxEntryImpactBps = 50

@@ -276,7 +276,7 @@ func quoteChecks(r *Report, e Evidence) {
 	cost := (1000000 - float64(floor)) / 100 // USDC atomic units to bps of the one-USDC probe
 	r.Features["maxImpactBps"] = impact
 	r.Features["roundTripCostBps"] = cost
-	if impact > 50 {
+	if impact > MaxEntryImpactBps {
 		r.gate("Sellability", "RISK", "PRICE_IMPACT", fmt.Sprintf("Peak quote impact %.1f bps exceeds 50 bps.", impact))
 	}
 	if cost > 150 {

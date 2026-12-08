@@ -11,12 +11,62 @@ import (
 	"time"
 
 	"moonarch-backend/internal/market"
+	"moonarch-backend/internal/paper"
 	"moonarch-backend/internal/shield"
 )
 
 type captureFunc func(shield.Candidate) shield.Evidence
 
 func (f captureFunc) Capture(_ context.Context, c shield.Candidate) shield.Evidence { return f(c) }
+
+func TestVolatileScreenUsesCompletePathsBelowImpactCap(t *testing.T) {
+	ctx, open := testSchema(t)
+	db := open()
+	defer db.Close()
+	s := Store{DB: db}
+	_, err := db.ExecContext(ctx, `UPDATE paper_engine SET strategy=$1,state='RUNNING' WHERE mode='PAPER'`, paper.CandidatePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		symbol                          string
+		impact, low, high, lastQuantity int
+	}{
+		{"high-impact", 51, 995000, 1100000, 10},
+		{"quantity-changed", 40, 995000, 1080000, 9},
+		{"hit-stop", 40, 975000, 1090000, 10},
+		{"eligible", 50, 995000, 1008000, 10},
+	} {
+		var screen int64
+		err = db.QueryRowContext(ctx, `WITH pool AS (
+ INSERT INTO market_events(source,event_key,kind,observed_at,payload)
+ VALUES('discovery',$1,'pool.discovered',now(),jsonb_build_object('baseToken',jsonb_build_object('symbol',$1::text)))
+ RETURNING sequence)
+ INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible)
+ SELECT sequence,0,$1,$2,now()-interval '10 minutes','{}',jsonb_build_object('features',
+ jsonb_build_object('maxImpactBps',$3::int,'roundTripCostBps',30)),true FROM pool RETURNING id`, tc.symbol, shield.Version, tc.impact).Scan(&screen)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = db.ExecContext(ctx, `WITH input AS (
+ INSERT INTO research_exit_inputs SELECT id,observed_at,mint,'10' FROM token_security_snapshots WHERE id=$1 RETURNING *)
+ INSERT INTO research_exit_quotes(screen_id,tick,observed_at,quantity,issue,quote)
+ SELECT screen_id,k,observed_at+k*interval '15 seconds',CASE WHEN k=12 THEN $4::int ELSE 10 END,'',
+ jsonb_build_object('order',jsonb_build_object('OtherAmountThreshold',(CASE WHEN k=1 THEN $2::int ELSE $3::int END)::text))
+ FROM input CROSS JOIN generate_series(1,12) k`, screen, tc.low, tc.high, tc.lastQuantity)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var selected string
+	worked, err := s.screenOne(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
+		selected = c.Pair.BaseToken.Symbol
+		return shield.Evidence{DecisionAt: time.Now().UTC()}
+	}))
+	if err != nil || !worked || selected != "eligible" {
+		t.Fatalf("selected %q, worked %v, err %v", selected, worked, err)
+	}
+}
 
 func TestFreshFlowGetsAnAlternatingScreenWithoutStarvingDiscovery(t *testing.T) {
 	ctx, open := testSchema(t)

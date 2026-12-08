@@ -66,11 +66,18 @@ func TestIndexedHolderContinuesAcrossEmptyFilteredPages(t *testing.T) {
 	mint := shield.PublicKey(raw[:32])
 	for _, program := range []string{shield.SPL, shield.Token2022} {
 		for _, final := range []bool{true, false} {
-			calls := 0
+			calls, fullReads := 0, 0
 			client := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
-				var body struct{ Params []json.RawMessage }
+				var body struct {
+					Method string
+					Params []json.RawMessage
+				}
 				if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 					t.Fatal(err)
+				}
+				if body.Method == "getProgramAccounts" {
+					fullReads++
+					return providerResponse(map[string]any{"jsonrpc": "2.0", "id": 1, "error": map[string]int{"code": -32000}}), nil
 				}
 				var cfg struct {
 					PaginationKey string
@@ -95,8 +102,8 @@ func TestIndexedHolderContinuesAcrossEmptyFilteredPages(t *testing.T) {
 			})}
 			rpc, _ := NewSolana(client, "")
 			h, err := rpc.heliusHolders(context.Background(), publicRPC, mint, program, 100)
-			if calls != 3 || (final && (err != nil || h.Mode != "complete" || len(h.Rows) != 1)) ||
-				(!final && IssueCode(err) != "HOLDER_SCAN_INCOMPLETE") {
+			if calls != 3 || (final && (fullReads != 0 || err != nil || h.Mode != "complete" || len(h.Rows) != 1)) ||
+				(!final && (fullReads != 1 || IssueCode(err) != "HOLDER_SCAN_INCOMPLETE")) {
 				t.Fatalf("empty filtered pages: final=%v calls=%d holdings=%+v err=%v", final, calls, h, err)
 			}
 		}
@@ -170,6 +177,7 @@ func TestIndexedHolderPages(t *testing.T) {
 			ok              bool
 		}{
 			{"end of inventory", 100, sol, "", true},
+			{"new bank with full inventory", 101, sol, "", true},
 			{"mixed slots", 101, sol, "", false},
 			{"duplicate account", 100, Pool, "", false},
 			{"repeated cursor", 100, sol, Pool, false},
@@ -204,6 +212,7 @@ func TestIndexedHolderPages(t *testing.T) {
 						t.Fatal(err)
 					}
 					var result any
+					account := map[string]any{"owner": program, "data": []string{base64.StdEncoding.EncodeToString(raw), "base64"}}
 					switch call.Method {
 					case "getGenesisHash":
 						result = mainnetGenesis
@@ -226,8 +235,20 @@ func TestIndexedHolderPages(t *testing.T) {
 						} else if pages > 2 {
 							t.Fatal("unbounded cursor")
 						}
-						account := map[string]any{"owner": program, "data": []string{base64.StdEncoding.EncodeToString(raw), "base64"}}
 						result = map[string]any{"context": map[string]any{"slot": slot}, "value": map[string]any{"accounts": []any{map[string]any{"pubkey": key, "account": account}}, "paginationKey": cursor}}
+					case "getProgramAccounts":
+						var cfg struct {
+							MinContextSlot uint64
+							Commitment     string
+						}
+						if tc.secondSlot != 101 || pages != 2 || len(call.Params) != 2 || json.Unmarshal(call.Params[1], &cfg) != nil || cfg.MinContextSlot != 101 || cfg.Commitment != "finalized" {
+							t.Fatal("full read must start at the newer finalized bank")
+						}
+						slot := uint64(102)
+						if !tc.ok {
+							slot = 100
+						}
+						result = map[string]any{"context": map[string]any{"slot": slot}, "value": []any{map[string]any{"pubkey": usdc, "account": account}, map[string]any{"pubkey": sol, "account": account}}}
 					case "getTokenLargestAccounts":
 						return providerResponse(map[string]any{"jsonrpc": "2.0", "id": 1, "error": map[string]int{"code": -32000}}), nil
 					default:
@@ -239,7 +260,11 @@ func TestIndexedHolderPages(t *testing.T) {
 				s := Screener{HeliusKey: testKey, Solana: rpc}
 				h, err := s.captureHolders(context.Background(), publicRPC, c, &e, program)
 				if tc.ok {
-					if err != nil || h.Mode != "complete" || h.Slot != 100 || len(h.Rows) != 2 || h.Provider != "helius-mainnet" || h.MintSupply != "20" || h.MintSupplySlot != 100 {
+					wantSlot, wantKey, wantSource := uint64(100), Pool, ""
+					if tc.secondSlot != 100 {
+						wantSlot, wantKey, wantSource = 102, usdc, "getProgramAccounts"
+					}
+					if err != nil || h.Mode != "complete" || h.Slot != wantSlot || len(h.Rows) != 2 || h.Rows[0].Address != wantKey || h.AddressSource != wantSource || h.Provider != "helius-mainnet" || h.MintSupply != "20" || h.MintSupplySlot != 100 {
 						t.Fatalf("inventory %+v err %v", h, err)
 					}
 				} else if err == nil || h.Mode == "complete" {

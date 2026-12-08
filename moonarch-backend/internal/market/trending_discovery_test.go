@@ -36,7 +36,9 @@ func TestTrendingDiscoveryRotatesBoundedFreshMomentum(t *testing.T) {
 		if !strings.Contains(req.URL.Path, key(2)) || strings.Contains(req.URL.Path, key(1)) || strings.Contains(req.URL.Path, key(5)) || strings.Contains(req.URL.Path, key(6)) {
 			t.Fatal("incorrect mint universe", req.URL.Path)
 		}
-		resp := providerResponse([]any{pair(2, 20, 35000), pair(2, 21, 55000), pair(3, 30, 60000), pair(4, 40, 61000), pair(1, 10, 100000)})
+		unsupported := pair(2, 22, 70000)
+		unsupported["dexId"] = "other"
+		resp := providerResponse([]any{unsupported, pair(2, 20, 35000), pair(2, 21, 55000), unsupported, pair(3, 30, 60000), pair(4, 40, 61000), pair(1, 10, 100000)})
 		resp.Header.Set("Date", now.Add(-10*time.Second).Format(http.TimeFormat))
 		if dexFail {
 			resp.StatusCode = 429

@@ -36,13 +36,22 @@ def code_hash():
 
 def train(db, args):
     header,rows = export(["-screens",str(args.screens),"-quotes",str(args.quotes)])
+    history = []
+    if len(rows) == 4096 and min(r["id"] for r in rows) > 1:
+        if args.command == "watch":
+            infer(db)
+        through = min(r["id"] for r in rows) - 1
+        _,history = export(["-screens",str(through),"-quotes",str(header["quoteThrough"])])
     manifest = dict(**header, datasetHash=digest(encode(rows)), codeHash=code_hash(),features=list(FEATURES),
                     policy="AR-S2/micro-candidate-1",embargoSeconds=15,horizonSeconds=180)
+    if history:
+        manifest["riskHistory"] = dict(first=min(r["id"] for r in history), through=through,
+                                       screens=len(history), datasetHash=digest(encode(history)))
     run_id = digest(encode(manifest))
     if args.command != "verify" and db.execute("SELECT 1 FROM research_runs WHERE id=%s",(run_id,)).fetchone():
         print(json.dumps({"runId":run_id,"cached":True}), flush=True)
         return run_id
-    report,model = evaluate(rows)
+    report,model = evaluate(rows, history)
     report.update(runId=run_id,manifest=manifest)
     if args.command == "verify":
         stored = db.execute("SELECT report,artifact FROM research_runs WHERE id=%s", (run_id,)).fetchone()

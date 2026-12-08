@@ -17,6 +17,10 @@ import (
 )
 
 const exitGrowthProfile = "paper-growth/1"
+const exitReturnProfile = "paper-growth/2"
+const exitAdaptiveProfile = "adaptive-growth/1"
+const maxReturnMultiple = 10
+const paperTargetPct = 51
 const growthArm int64 = 5_000_000
 const growthTarget int64 = 10_000_000
 
@@ -24,15 +28,24 @@ type exposure struct {
 	ID, Version, Discovery, Notional, BuyFee, Peak int64
 	Mint, Quantity, State, Reason, Profile         string
 	SimulationScreen                               bool
+	EntryCap                                       sql.NullFloat64
 	Opened, ClaimUntil                             time.Time
+}
+
+func (p exposure) profitArm() int64 {
+	if p.Profile == exitAdaptiveProfile || p.Profile == exitReturnProfile {
+		return ((p.Notional+p.BuyFee)*paperTargetPct + 99) / 100
+	}
+	return growthArm
 }
 
 // Each trigger uses net USDC atomic units after both sides of the trade.
 func (p exposure) priceExit(net int64, momentum bool, now time.Time) string {
-	if p.Profile != exitGrowthProfile {
+	if net <= -(p.Notional+p.BuyFee+49)/50 {
+		return "STOP_LOSS"
+	}
+	if p.Profile != exitGrowthProfile && p.Profile != exitReturnProfile && p.Profile != exitAdaptiveProfile {
 		switch {
-		case net <= -(p.Notional+p.BuyFee+49)/50:
-			return "STOP_LOSS"
 		case net >= ((p.Notional+p.BuyFee)*3+99)/100:
 			return "TAKE_PROFIT"
 		case now.Sub(p.Opened) >= paper.Hold:
@@ -41,10 +54,28 @@ func (p exposure) priceExit(net int64, momentum bool, now time.Time) string {
 		return ""
 	}
 	switch {
-	case net <= -(p.Notional+p.BuyFee+49)/50:
-		return "STOP_LOSS"
 	case now.Sub(p.Opened) >= 90*time.Minute:
 		return "TIME_LIMIT"
+	case p.Profile == exitAdaptiveProfile:
+		arm := p.profitArm()
+		switch {
+		case net >= (maxReturnMultiple-1)*(p.Notional+p.BuyFee):
+			return "TAKE_PROFIT"
+		case p.Peak >= arm:
+			// Subtract the giveback to avoid multiplying an unbounded quote.
+			if net < arm || (p.Peak > arm && net <= p.Peak-p.Peak/5) {
+				return "TRAILING_STOP"
+			}
+			if !momentum {
+				return "MOMENTUM_FADED"
+			}
+		case net >= arm && !momentum:
+			return "TAKE_PROFIT"
+		}
+	case p.Profile == exitReturnProfile:
+		if net >= p.profitArm() {
+			return "TAKE_PROFIT"
+		}
 	case net >= growthTarget:
 		return "TAKE_PROFIT"
 	case p.Peak >= growthArm:
@@ -117,7 +148,7 @@ func (s Simulator) dueExits(ctx context.Context) ([]exposure, error) {
 			return nil
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT p.id,p.version,p.discovery,p.mint,p.quantity::text,p.state,p.exit_reason,p.opened_at,
- p.entry_notional,p.exit_profile,p.simulation_screen,p.peak_net,coalesce(b.fee_cost,$2::bigint) FROM paper_positions p
+ p.entry_notional,p.exit_profile,p.simulation_screen,p.peak_net,coalesce(b.fee_cost,$2::bigint),p.entry_cap_usd FROM paper_positions p
  LEFT JOIN paper_ledger b ON b.position_id=p.id AND b.side='BUY'
  WHERE p.session_id=$1 AND p.state<>'CLOSED' AND p.next_check<=now()
  ORDER BY (p.state IN ('BUY_PENDING','EXIT_PENDING')) DESC,p.next_check,p.id LIMIT 6`, e.ID, paper.Fee)
@@ -127,7 +158,7 @@ func (s Simulator) dueExits(ctx context.Context) ([]exposure, error) {
 		var queue []exposure
 		for rows.Next() {
 			var p exposure
-			if err = rows.Scan(&p.ID, &p.Version, &p.Discovery, &p.Mint, &p.Quantity, &p.State, &p.Reason, &p.Opened, &p.Notional, &p.Profile, &p.SimulationScreen, &p.Peak, &p.BuyFee); err != nil {
+			if err = rows.Scan(&p.ID, &p.Version, &p.Discovery, &p.Mint, &p.Quantity, &p.State, &p.Reason, &p.Opened, &p.Notional, &p.Profile, &p.SimulationScreen, &p.Peak, &p.BuyFee, &p.EntryCap); err != nil {
 				rows.Close()
 				return err
 			}
@@ -212,22 +243,28 @@ func (s Simulator) probeExit(ctx context.Context, q Quoter, p exposure) error {
 		proceeds, parseErr := strconv.ParseInt(raw, 10, 64)
 		valid := fetchErr == nil && ok && parseErr == nil
 		net := proceeds - p.Notional - p.BuyFee - paper.Fee
-		wantMomentum := p.Profile == exitGrowthProfile && (p.Peak >= growthArm || (valid && net >= growthArm))
+		trailing := p.Profile == exitGrowthProfile || p.Profile == exitAdaptiveProfile
+		wantMomentum := trailing && (p.Peak >= p.profitArm() || (valid && net >= p.profitArm()))
 		var reason string
 		var momentum bool
 		var err error
-		if valid || p.Profile == exitGrowthProfile {
-			reason, momentum, err = exitMarket(ctx, tx, e, p, wantMomentum, now)
+		growth := trailing || p.Profile == exitReturnProfile
+		if valid || growth {
+			asOf := now
+			if valid && p.Profile == exitAdaptiveProfile {
+				asOf = quote.ReceivedAt
+			}
+			reason, momentum, err = exitMarket(ctx, tx, e, p, wantMomentum, valid && net >= p.profitArm(), asOf)
 			if err != nil {
 				return err
 			}
 		}
 		if !valid {
-			if p.Profile == exitGrowthProfile && reason == "" {
+			if growth && reason == "" {
 				switch {
 				case now.Sub(p.Opened) >= 90*time.Minute:
 					reason = "TIME_LIMIT"
-				case p.Peak >= growthArm && !momentum:
+				case trailing && p.Peak >= p.profitArm() && !momentum:
 					reason = "MOMENTUM_FADED"
 				}
 			}
@@ -253,7 +290,7 @@ func (s Simulator) probeExit(ctx context.Context, q Quoter, p exposure) error {
 			reason = p.priceExit(net, momentum, now)
 		}
 		peak := p.Peak
-		if p.Profile == exitGrowthProfile {
+		if trailing {
 			peak = max(peak, net)
 		}
 		if reason != "" {
@@ -286,7 +323,7 @@ func (s Simulator) probeExit(ctx context.Context, q Quoter, p exposure) error {
 
 // Read the latest screen of this exact discovery. Only a fresh, matching DEX
 // observation can extend a growth position past its first profit objective.
-func exitMarket(ctx context.Context, tx *sql.Tx, e engineRow, p exposure, wantMomentum bool, now time.Time) (string, bool, error) {
+func exitMarket(ctx context.Context, tx *sql.Tx, e engineRow, p exposure, wantMomentum, executableGain bool, now time.Time) (string, bool, error) {
 	if p.Reason == "OPERATOR_EXIT" || p.Reason == "SECURITY_GATE" {
 		return p.Reason, false, nil
 	}
@@ -331,6 +368,18 @@ func exitMarket(ctx context.Context, tx *sql.Tx, e engineRow, p exposure, wantMo
 	}
 	if r.PairAt == nil || !paper.Fresh(*r.PairAt, now, 90*time.Second) {
 		return "", false, nil
+	}
+	if p.Profile == exitAdaptiveProfile {
+		if !p.EntryCap.Valid || r.MarketCapUSD == nil || !r.PairAt.After(p.Opened) {
+			return "", false, nil
+		}
+		multiple := *r.MarketCapUSD / p.EntryCap.Float64
+		if multiple >= maxReturnMultiple && executableGain && now.Sub(p.Opened) < 90*time.Minute {
+			return "MARKET_CAP_TARGET", false, nil
+		}
+		if multiple < 1.5 || r.Sells5m == nil || *r.Sells5m < 1 {
+			return "", false, nil
+		}
 	}
 	return "", r.Change5mPct != nil && *r.Change5mPct > 0 && r.Buys5m != nil && r.Sells5m != nil && *r.Sells5m >= 0 && *r.Buys5m > *r.Sells5m, nil
 }

@@ -118,10 +118,11 @@ func seedPaperCandidateAt(t *testing.T, s Store, ctx context.Context, now time.T
 }
 
 type CycleQuote struct {
-	positive    bool
-	unavailable bool
-	expired     bool
-	sellMinimum string
+	positive      bool
+	unavailable   bool
+	expired       bool
+	sellMinimum   string
+	reverseImpact *float64
 }
 
 func (q CycleQuote) PaperQuote(_ context.Context, in, out, amount string) (shield.Quote, error) {
@@ -143,6 +144,9 @@ func (q CycleQuote) PaperQuote(_ context.Context, in, out, amount string) (shiel
 	v.Order.OtherAmountThreshold = "9990"
 	v.Order.OutAmount = "10000"
 	if out == shield.USDC {
+		if q.reverseImpact != nil {
+			v.Order.PriceImpact = q.reverseImpact
+		}
 		v.Order.OutAmount = "1000000"
 		v.Order.OtherAmountThreshold = "998000"
 		if q.positive {

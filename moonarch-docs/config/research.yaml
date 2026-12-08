@@ -58,15 +58,20 @@ adaptation:
 # Forward virtual portfolio using AR-S2's micro entry signal. The training
 # profile above and its one-USDC replay archive keep their historical meaning.
 paper_growth:
-  profile: paper-growth/1
+  profile: adaptive-growth/1
+  simulation_modes: [PAPER, SHADOW]
   entry_min_usdc: 5
   entry_max_usdc: 7.5
   entry_increment_pct_of_positive_realized_pnl: 10
   aggregate_entry_cost_pct_settled_nav_max: 30
   slot_cap: {initial: 1, at_100_usdc_settled: 6}
-  profit_targets_net_usdc: [5, 10]
+  arm_net_pct_of_entry_including_buy_fee: 51
+  continuation_min_market_cap_multiple: 1.5
+  continuation_requires_positive_5m_price_and_buy_majority_with_sells: true
+  protected_fraction_of_peak_net_profit: 0.80
+  full_exit_market_cap_multiple_with_armed_quote: 10
+  full_exit_net_position_multiple: 10
   stop_loss_pct_of_entry_including_buy_fee: 2
-  protected_fraction_of_peak_profit_after_5: 0.80
   max_hold_minutes: 90
   reserve_auto_refill: false
 
