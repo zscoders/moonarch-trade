@@ -1,4 +1,4 @@
-import { base, capability, selected } from "./backend";
+import { backendFetch, base, capability, selected } from "../backend";
 const unavailable = () =>
   Response.json({ code: "PAPER_UNAVAILABLE" }, { status: 503 });
 export async function GET(req: Request) {
@@ -12,7 +12,7 @@ export async function GET(req: Request) {
     );
     for (const k of ["sessionId", "through", "after", "stage"])
       if (p.has(k)) target.searchParams.set(k, p.get(k)!);
-    const r = await fetch(target, {
+    const r = await backendFetch(target, {
       cache: "no-store",
       signal: AbortSignal.timeout(4000),
     });
@@ -43,7 +43,7 @@ export async function POST(req: Request) {
       return Response.json({ code: "READ_ONLY" }, { status: 403 });
     const key = await capability();
     if (!key) return unavailable();
-    const r = await fetch(new URL("/v1/auto-trade/command", base()), {
+    const r = await backendFetch(new URL("/v1/auto-trade/command", base()), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -59,7 +59,8 @@ export async function POST(req: Request) {
         "Cache-Control": "no-store",
       },
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof Response) return error;
     return unavailable();
   }
 }

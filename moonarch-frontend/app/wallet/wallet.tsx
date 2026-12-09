@@ -5,6 +5,7 @@ import { Button, Card, CardHeader, Badge, Note, Empty } from "../ui/components";
 import { useEffect, useState } from "react";
 import type { Mode } from "../navigation";
 import { PhantomBalances } from "./phantom-balances";
+import { Skeleton } from "../ui/skeleton";
 
 type Phantom = {
   isPhantom: boolean;
@@ -140,7 +141,13 @@ export function Wallet({ mode }: { mode: Mode }) {
       setBusy(false);
     }
   }
-  const p = data?.preview;
+  if (!data) {
+    if (!message) return <Card><Skeleton label="Loading wallet" /></Card>;
+    return <div role="alert" className="error">{message} <Button onClick={() => {
+      setMessage(""); refresh(n => n + 1);
+    }}>Retry</Button></div>;
+  }
+  const p = data.preview;
   return (
     <div className="wallet-desk">
       <div className="grid equal">
@@ -153,6 +160,7 @@ export function Wallet({ mode }: { mode: Mode }) {
           {!data?.address && <Note>Sign a one-time message to view your Solana balances.</Note>}
           {data?.address && <p className="wallet-address">{data.address}</p>}
           <Button
+            className="stack"
             disabled={busy || !data}
             onClick={() => act(data?.address ? "logout" : "connect")}
           >
@@ -165,7 +173,7 @@ export function Wallet({ mode }: { mode: Mode }) {
           </CardHeader>
           <Note>Solana mainnet · unsigned Shadow orders</Note>
           <p className="wallet-address">
-            {data?.watchAddress || "Loading address…"}
+            {data.watchAddress || "Address unavailable"}
           </p>
           <Note>Preview address only. Keep funds in your own wallet.</Note>
         </Card>

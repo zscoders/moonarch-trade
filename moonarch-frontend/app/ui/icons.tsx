@@ -23,6 +23,8 @@ const paths = {
   menu: "M3 6h18 M3 12h18 M3 18h18",
   sidebar: "M3 4h18v16H3z M9 4v16 M16 9l-3 3 3 3",
   close: "M5 5l14 14 M19 5L5 19",
+  user: "M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0z M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2",
+  logout: "M10 4H4v16h6 M9 12h12 M16 7l5 5-5 5",
   arrow: "M4 12h15 M14 6l6 6-6 6",
   chevron: "M9 5l7 7-7 7",
   network: "M6 5h15l-3 3H3z M3 11h15l3 3H6z M6 17h15l-3 3H3z",

@@ -8,7 +8,22 @@ docker compose up -d --build --wait
 
 Open [Auto Trade](http://localhost:3100/auto-trade). **Paper** selects the persistent virtual account. **Live Market** selects a separate virtual account on the same live feeds. The selection is in the URL and survives reload. The market workers feed a shared PostgreSQL archive for both views. Market snapshots refresh every 15 seconds. Paper portfolio snapshots stream every second. A missing feed, stale observation or disconnected API is shown explicitly.
 
-Compose binds web and API ports to loopback and places PostgreSQL on a private network with local trust authentication. Set `MOONARCH_WEB_PORT` and `MOONARCH_API_PORT` to override the host defaults (3100 and 8180). The loopback UI acts as the local operator. The API requires a server-held capability for Paper commands. No wallet or provider credentials are required.
+Compose binds web and API ports to loopback and places PostgreSQL on a private network with local trust authentication. Set `MOONARCH_WEB_PORT` and `MOONARCH_API_PORT` to override the host defaults (3100 and 8180). The terminal requires a Google operator session. Paper commands also require the server-held control capability.
+
+## Google operator login
+
+Create a **Web application** OAuth client in Google Cloud. Register the frontend origin followed by `/api/auth/google/callback` as an authorized redirect URI. The default Compose URI is `http://localhost:3100/api/auth/google/callback`. For `pnpm dev`, use port 3000. If the Google app is in testing, add the operator as a test user. [Google OpenID Connect setup](https://developers.google.com/identity/openid-connect/openid-connect#appsetup)
+
+Set these variables in the ignored `moonarch-backend/.env` for local Compose or in `/etc/moonarch/production.env` on the VPS. Use the exact frontend origin with no trailing slash. Public deployments require HTTPS.
+
+```dotenv
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+MOONARCH_GOOGLE_OPERATOR_EMAIL=
+MOONARCH_PUBLIC_ORIGIN=http://localhost:3100
+```
+
+For local Compose testing, set `MOONARCH_GOOGLE_LOCAL_ENROLLMENT=true` and leave `MOONARCH_GOOGLE_OPERATOR_EMAIL` empty to bind the first successful Google login to this workspace. This requires a loopback frontend origin. The binding persists across logout and restarts. For a hosted terminal, set the primary, verified Gmail or Google Workspace address in `MOONARCH_GOOGLE_OPERATOR_EMAIL`. After saving local settings, run `docker compose up -d --build api web` from the backend directory and open `/login`. The API exchanges the authorization code and creates an eight-hour session. Signing out revokes it. With no Google credentials the workspace stays locked. Phantom wallet ownership uses its own signature challenge.
 
 ## Market feeds and replay
 
@@ -121,7 +136,7 @@ For a persistent private ledger, pass the API process `MOONARCH_PRIVATE_RPC`, `M
 
 ## Phase 6 qualification
 
-Start Paper from Auto Trade and verify that Live Market opens the Shadow workspace. The optional sampler reads readiness, process counters and both session portfolios once per minute for a fixed 168-hour window. It records every failed sample in its own SQLite volume. It has no control token, database credentials or signing key.
+Start Paper from Auto Trade and verify that Live Market opens the Shadow workspace. For the optional sampler, set a random private `MOONARCH_PROBE_TOKEN` of at least 32 characters for both the API and probe. The sampler reads readiness, process counters and both session portfolios once per minute for a fixed 168-hour window. It records every failed sample in its own SQLite volume. It has no control token, database credentials or signing key.
 
 ```sh
 docker compose --profile qualification up -d --build qualification

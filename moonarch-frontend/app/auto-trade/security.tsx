@@ -10,8 +10,9 @@ import {
   Empty,
 } from "../ui/components";
 
-import type { Stage } from "../navigation";
+import { stages, type Stage } from "../navigation";
 import { CopyContract } from "../ui/copy-contract";
+import { Skeleton } from "../ui/skeleton";
 import { decimal } from "../ui/numbers";
 import {
   Trades,
@@ -61,13 +62,6 @@ type Page = {
   counts: { scanning: number; candidates: number; rejected: number };
 };
 type Query = { after?: string; through?: string; discoveryThrough?: string };
-const stages: [Stage, string][] = [
-  ["scanning", "Scanning"],
-  ["candidates", "Candidates"],
-  ["active", "Active Trades"],
-  ["closed", "Closed Trades"],
-  ["rejected", "Rejected"],
-];
 const labels = {
   PASS: "Passed",
   RISK: "Risk",
@@ -206,15 +200,15 @@ export function Security({
   view,
   stage,
   select,
-  clock,
   desk,
+  deskPending,
   command,
 }: {
   view: "all" | "lifecycle" | "decisions";
   stage: Stage;
   select: (s: Stage) => void;
-  clock: number;
   desk: Desk | null;
+  deskPending: boolean;
   command: (action: string, p: Position) => void;
 }) {
   const [query, setQuery] = useState<Query>({});
@@ -303,9 +297,8 @@ export function Security({
               </Choice>
             ))}
           </div>
-          {isTrade ? (
+          {isTrade && deskPending ? <Skeleton variant="table" label="Loading session positions" /> : isTrade ? (
             <Trades
-              clock={clock}
               desk={desk}
               closed={stage === "closed"}
               screeningCounts={failure === query ? undefined : summary}
@@ -316,12 +309,12 @@ export function Security({
               Screening data is unavailable. Refresh decisions to retry.
             </Empty>
           ) : !page ? (
-            <Empty role="status">Loading recorded decisions…</Empty>
+            <Skeleton variant="table" label="Loading recorded decisions" />
           ) : stage === "scanning" ? (
             <>
               {(page.pending ?? []).length > 0 ? (
                 <div className="tablewrap">
-                  <table>
+                  <table className="activity-table">
                     <thead>
                       <tr>
                         <th>TOKEN</th>
@@ -366,7 +359,7 @@ export function Security({
                 </Empty>
               ) : (
                 <div className="tablewrap">
-                  <table className="lifecycle-table">
+                  <table className="activity-table lifecycle-table">
                     <thead>
                       <tr>
                         <th>TOKEN / POOL</th>
@@ -440,7 +433,7 @@ export function Security({
                   {strategyName(d.policy)} · {d.action}
                 </b>
                 <span>
-                  #{d.screen} · AR-S1 score {d.score}/100 · {d.reason}
+                  #{d.screen} · AR-S1 score {d.score}/100 · {d.reason}{d.aiModel && ` · ${d.aiModel}`}
                 </span>
               </div>
             ))}
@@ -459,20 +452,17 @@ export function Security({
                 </Badge>
               </div>
             ))}
-            {view === "all" && !desk?.decisions.length && <Note>No strategy decisions recorded in this session.</Note>}
-            {view !== "all" && !page?.recent?.length && (
-              <Note>
-                {page
-                  ? "Awaiting the first recorded decision."
-                  : "Waiting for screening data."}
-              </Note>
-            )}
+            {view === "all" && deskPending && <Skeleton label="Loading strategy decisions" />}
+            {view === "all" && desk && !desk.decisions.length && <Note>No strategy decisions recorded in this session.</Note>}
+            {view === "all" && !desk && !deskPending && <Note>Strategy decisions are unavailable.</Note>}
+            {view !== "all" && !page && (failure === query ? <Note>Screening data is unavailable.</Note> : <Skeleton label="Loading decision feed" />)}
+            {view !== "all" && page && !page.recent?.length && <Note>Awaiting the first recorded decision.</Note>}
           </Card>
           <Card>
             <CardHeader title="Recent exits">
               <Button onClick={() => select("closed")}>Closed trades</Button>
             </CardHeader>
-            {desk?.recent.length ? (
+            {deskPending ? <Skeleton label="Loading recent exits" /> : desk?.recent.length ? (
               desk.recent.map((p) => (
                 <div className="row" key={p.id}>
                   <b>
@@ -482,7 +472,7 @@ export function Security({
                 </div>
               ))
             ) : (
-              <Empty>No reconciled exits in this session.</Empty>
+              <Empty>{desk ? "No reconciled exits in this session." : "Recent exits are unavailable."}</Empty>
             )}
           </Card>
         </div>

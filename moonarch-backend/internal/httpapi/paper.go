@@ -53,8 +53,7 @@ func deskError(c fiber.Ctx, err error) error {
 	}
 	return unavailable(c)
 }
-func paperRoutes(app *fiber.App, s workspace.Store, key string) {
-	app.Get("/v1/ai/budget", func(c fiber.Ctx) error { return c.JSON(workspace.PaperBudget()) })
+func paperRoutes(app *fiber.App, s workspace.Store, key string, login GoogleAuth) {
 	session := func(c fiber.Ctx) (string, bool) {
 		id := c.Query("sessionId")
 		_, err := uuid.Parse(id)
@@ -136,6 +135,7 @@ func paperRoutes(app *fiber.App, s workspace.Store, key string) {
 		includeMarket := c.Query("market") == "1"
 		includeScanner := c.Query("scanner") == "1"
 		compact := c.Query("compact") == "1"
+		sessionToken := strings.Clone(c.Locals(operatorCookie).(string))
 		id = strings.Clone(id)
 		return up.Upgrade(c.RequestCtx(), func(conn *ws.Conn) {
 			defer conn.Close()
@@ -151,10 +151,17 @@ func paperRoutes(app *fiber.App, s workspace.Store, key string) {
 			}()
 			ticker := time.NewTicker(time.Second)
 			defer ticker.Stop()
-			var sentAttempt, lastScanner time.Time
+			var sentAttempt, lastScanner, checkSession time.Time
 			var cursor workspace.ScannerCursor
 			var previous *workspace.Portfolio
 			for {
+				if time.Now().After(checkSession) {
+					email, err := login.sessionEmail(context.Background(), sessionToken)
+					if err != nil || email == "" {
+						return
+					}
+					checkSession = time.Now().Add(15 * time.Second)
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 				p, err := s.Portfolio(ctx, id)
 				cancel()

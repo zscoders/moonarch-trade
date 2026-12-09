@@ -4,7 +4,8 @@ import type { ScannerReading } from "./screener";
 import { CopyContract } from "../ui/copy-contract";
 import { displayUnits, marketCap, usdc } from "../ui/numbers";
 import { Button, Card, CardHeader, Badge, Empty } from "../ui/components";
-import { useEffect, useState, useRef } from "react";
+import { startTransition, useEffect, useState, useRef } from "react";
+import { useLiveClock } from "../ui/use-live-clock";
 import {
   appendObservation,
   type PricePoint,
@@ -106,6 +107,7 @@ export type Desk = {
   decisions: {
     screen: string;
     policy: PaperStrategy;
+    aiModel?: string | null;
     action: string;
     score: number;
     reason: string;
@@ -117,6 +119,7 @@ export type Desk = {
     monthlyUsd: string;
     requests: number;
     spentUsd: string;
+    reservedUsd: string;
   };
   heartbeat: string | null;
   recoveredAt: string | null;
@@ -179,6 +182,8 @@ export function useDesk(
     let valuations: PricePoint[] = [];
     let lastEquity: PricePoint | undefined;
     let lastQuotes = new Map<string, NonNullable<Position["lastQuote"]>>();
+    let sourceRows: Position[] | undefined;
+    let displayRows: Position[] = [];
     let observations: PricePoint[] = [];
     let lastFrame = 0;
     function accept(p: Desk) {
@@ -210,18 +215,21 @@ export function useDesk(
             valuations = appendObservation(valuations, p.asOf, null);
         }
         // Keep display quotes separate from the executable fields on the wire.
-        const nextQuotes = new Map<string, NonNullable<Position["lastQuote"]>>();
-        const rows = p.rows.map(row => {
-          const key = row.id + "/" + row.quantity;
-          const quote = row.value != null && row.valuedAt
-            ? { value: row.value, at: row.valuedAt, market: row.exitMarket }
-            : lastQuotes.get(key);
-          if (!quote) return row;
-          nextQuotes.set(key, quote);
-          return { ...row, lastQuote: quote };
-        });
-        lastQuotes = nextQuotes;
-        set({ desk: { ...p, rows }, valuations, lastEquity });
+        if (sourceRows !== p.rows) {
+          const nextQuotes = new Map<string, NonNullable<Position["lastQuote"]>>();
+          displayRows = p.rows.map(row => {
+            const key = row.id + "/" + row.quantity;
+            const quote = row.value != null && row.valuedAt
+              ? { value: row.value, at: row.valuedAt, market: row.exitMarket }
+              : lastQuotes.get(key);
+            if (!quote) return row;
+            nextQuotes.set(key, quote);
+            return { ...row, lastQuote: quote };
+          });
+          sourceRows = p.rows;
+          lastQuotes = nextQuotes;
+        }
+        startTransition(() => set({ desk: { ...p, rows: displayRows }, valuations, lastEquity }));
       }
     }
     let stream: EventSource;
@@ -254,21 +262,19 @@ export function useDesk(
           }
           previous = payload;
           accept(payload);
-          if (includeScanner && frame.scanner) setScanner({ data: frame.scanner, receivedAt: Date.now() });
-          if (includeMarket && frame.market?.lastAttempt) {
-            const feed: MarketFeed = frame.market;
-            if (feed.snapshot) {
-              observations = appendObservation(
-                observations,
-                feed.snapshot.observedAt,
-                feed.snapshot.priceUsd,
-              );
+          startTransition(() => {
+            if (includeScanner && frame.scanner) setScanner({ data: frame.scanner, receivedAt: Date.now() });
+            if (includeMarket && frame.market?.lastAttempt) {
+              const feed: MarketFeed = frame.market;
+              if (feed.snapshot) {
+                observations = appendObservation(observations, feed.snapshot.observedAt, feed.snapshot.priceUsd);
+              }
+              setMarket({ ...feed, history: observations });
             }
-            setMarket({ ...feed, history: observations });
-          }
+            state("Streaming");
+          });
           lastFrame = Date.now();
           streaming = true;
-          state("Streaming");
         } catch {
           reconnect();
         }
@@ -285,19 +291,25 @@ export function useDesk(
       retry = setTimeout(connect, 3000);
     }
     connect();
+    let reading = false;
     async function snapshot() {
       if (streaming) {
         if (Date.now() - lastFrame < 8000) return;
         reconnect();
       }
+      if (reading) return;
+      reading = true;
       try {
         const r = await fetch("/api/paper?" + params, {
           cache: "no-store",
           signal: abort.signal,
         });
-        if (r.ok) accept(await r.json());
+        if (!r.ok) throw Error("Portfolio unavailable");
+        accept(await r.json());
       } catch {
-        if (active) state("Reconnecting");
+        if (active && !streaming) state("Reconnecting");
+      } finally {
+        reading = false;
       }
     }
     void snapshot();
@@ -363,13 +375,11 @@ export function useDesk(
   return { data, valuations: data ? portfolio?.valuations : undefined, lastEquity: data ? portfolio?.lastEquity : undefined, market, scanner, connection, command, notice, busy };
 }
 export function Trades({
-  clock,
   desk,
   closed,
   screeningCounts,
   command,
 }: {
-  clock: number;
   desk: Desk | null;
   closed: boolean;
   screeningCounts?: { candidates: number; rejected: number; scanning: number };
@@ -385,6 +395,7 @@ export function Trades({
   const [loading, setLoading] = useState(false);
   const [inspected, inspect] = useState<string | null>(null);
   const rows = closed ? (older?.rows ?? desk?.recent) : desk?.rows;
+  const now = useLiveClock(time => time, !closed && !!rows?.length);
   async function next() {
     if (!desk || !rows?.length) return;
     setLoading(true);
@@ -406,8 +417,7 @@ export function Trades({
       setLoading(false);
     }
   }
-  if (!rows) return <Empty>Loading session positions…</Empty>;
-  const now = clock;
+  if (!rows) return <Empty>Session positions are unavailable.</Empty>;
   const columns = closed
     ? ["Token", "Entry value", "Exit value", "Exit reason", "Net realized P&L", "State", "Detail"]
     : [
@@ -456,7 +466,7 @@ export function Trades({
   return (
     <div>
       <div className="tablewrap trade-list">
-        <table className="lifecycle-table">
+        <table className="activity-table lifecycle-table">
           <thead>
             <tr>
               {columns.map((col) => (
@@ -622,14 +632,13 @@ export function Trades({
   );
 }
 export function EngineHealth({
-  clock,
   desk,
   connection,
 }: {
-  clock: number;
   desk: Desk | null;
   connection: string;
 }) {
+  const overdue = useLiveClock(now => !!desk?.heartbeat && now - Date.parse(desk.heartbeat) > 12000, !!desk?.heartbeat);
   return (
     <Card id="engine-health">
       <CardHeader title="Engine health" />
@@ -640,7 +649,7 @@ export function EngineHealth({
         <dd>
           {!desk?.heartbeat
             ? "Awaiting heartbeat"
-            : clock - Date.parse(desk.heartbeat) > 12000
+            : overdue
               ? "Overdue"
               : "Healthy"}
         </dd>
@@ -670,12 +679,14 @@ export function AiUsage({ desk }: { desk: Desk | null }) {
               : "Disabled"
             : "—"}
         </dd>
-        <dt>Cloud requests / spend</dt>
+        <dt>Cloud requests / spend (month UTC)</dt>
         <dd>
           {desk?.budget
             ? `${desk.budget.requests} / $${desk.budget.spentUsd}`
             : "—"}
         </dd>
+        <dt>Pending charges (month UTC)</dt>
+        <dd>{desk?.budget ? `$${desk.budget.reservedUsd}` : "—"}</dd>
         <dt>Daily / monthly budget</dt>
         <dd>
           {desk?.budget
@@ -696,7 +707,7 @@ export function PaperLedger({ desk }: { desk: Desk | null }) {
       <CardHeader title={desk.mode === "PAPER" ? "Paper ledger" : "Live Market simulation ledger"} />
       {desk.ledger.length ? (
         <div className="tablewrap">
-          <table>
+          <table className="activity-table">
             <thead>
               <tr>
                 {[

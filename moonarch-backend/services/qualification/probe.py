@@ -4,6 +4,7 @@ import concurrent.futures
 import http.client
 import json
 import math
+import os
 import sqlite3
 import time
 from datetime import datetime
@@ -29,7 +30,7 @@ class API:
     def read(self, path):
         conn = self.connect(self.host, self.port, timeout=3)
         try:
-            conn.request("GET", path)
+            conn.request("GET", path, headers={"X-Moonarch-Probe": os.getenv("MOONARCH_PROBE_TOKEN", "")})
             response = conn.getresponse()
             require(response.status == 200, f"{path.split('?')[0]} HTTP {response.status}")
             body = response.read(1024 * 1024)

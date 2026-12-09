@@ -14,10 +14,15 @@ import (
 	"moonarch-backend/internal/workspace"
 )
 
-func New(store workspace.Store, keys ...string) *fiber.App {
+func New(store workspace.Store, key string, auth GoogleAuth) *fiber.App {
 	started := time.Now().UTC()
-	app := fiber.New(fiber.Config{AppName: "moonarch.trade", ReadTimeout: 5 * time.Second, WriteTimeout: 6 * time.Second, IdleTimeout: 30 * time.Second, BodyLimit: 4096})
+	app := fiber.New(fiber.Config{AppName: "moonarch.trade", ReadTimeout: 5 * time.Second, WriteTimeout: workspace.AIReviewTimeout + 5*time.Second, IdleTimeout: 30 * time.Second, BodyLimit: 4096})
 	app.Use(func(c fiber.Ctx) error { c.Set("Cache-Control", "no-store"); return c.Next() })
+	app.Get("/v1/auth/session", auth.session)
+	app.Get("/v1/auth/google", auth.start)
+	app.Get("/v1/auth/google/callback", auth.callback)
+	app.Post("/v1/auth/logout", auth.logout)
+	app.Use("/v1", auth.requireSession)
 	app.Get("/v1/research", researchRead(store))
 	app.Get("/v1/screener", func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(c.Context(), 3*time.Second)
@@ -194,11 +199,8 @@ func New(store workspace.Store, keys ...string) *fiber.App {
 		}
 		return c.JSON(d)
 	})
-	key := ""
-	if len(keys) > 0 {
-		key = keys[0]
-	}
-	paperRoutes(app, store, key)
+	aiRoutes(app, workspace.NewAIIntegration(store, key), key)
+	paperRoutes(app, store, key, auth)
 	walletRoutes(app, store, key)
 	return app
 }

@@ -1,5 +1,5 @@
 import { cookies } from "next/headers";
-import { base, capability } from "../paper/backend";
+import { backendFetch, base, capability } from "../backend";
 
 const sessionName = "moonarch_identity";
 const nonceName = "moonarch_challenge";
@@ -44,7 +44,7 @@ async function wallet(req: Request, write: boolean) {
     const api = new URL(balances ? "/v1/wallet/balances" : "/v1/wallet", base());
     if (!write) api.searchParams.set("mode", query.get("mode") || "PAPER");
     if (balances) api.searchParams.set("page", query.get("page") || "1");
-    const r = await fetch(api, {
+    const r = await backendFetch(api, {
       method: write ? "POST" : "GET",
       headers: {
         "content-type": "application/json",
@@ -77,7 +77,8 @@ async function wallet(req: Request, write: boolean) {
       jar.set(nonceName, "", { ...cookie, maxAge: 0 });
     }
     return Response.json(body, { headers: { "Cache-Control": "no-store" } });
-  } catch {
+  } catch (error) {
+    if (error instanceof Response) return error;
     return Response.json({ code: "WALLET_UNAVAILABLE" }, { status: 503 });
   }
 }

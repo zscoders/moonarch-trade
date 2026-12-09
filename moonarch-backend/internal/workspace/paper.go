@@ -53,8 +53,12 @@ func event(ctx context.Context, tx *sql.Tx, e engineRow, kind string, id int64) 
 	return err
 }
 func worker(ctx context.Context, interval time.Duration, name string, fn func(context.Context) error) {
+	workerWithTimeout(ctx, interval, 14*time.Second, name, fn)
+}
+
+func workerWithTimeout(ctx context.Context, interval, timeout time.Duration, name string, fn func(context.Context) error) {
 	for ctx.Err() == nil {
-		bounded, stop := context.WithTimeout(ctx, 14*time.Second)
+		bounded, stop := context.WithTimeout(ctx, timeout)
 		err := fn(bounded)
 		stop()
 		if err != nil && ctx.Err() == nil {
@@ -153,26 +157,33 @@ func (s Store) buyerHistory(ctx context.Context, d SecurityDetail) (bool, error)
 func (s Simulator) entry(ctx context.Context, q Quoter) error {
 	var id int64
 	var mint, strategy string
-	var version int64
+	var version, aiRevision int64
+	var aiEnabled bool
+	var aiModel string
+	var reviewResult sql.NullString
 	var entryCost int64
 	var run, prediction, reason sql.NullString
 	// Use the newest model already available at the time of this screen. A
 	// missing prediction leaves the screen eligible for the next inference poll.
 	err := s.DB.QueryRowContext(ctx, `SELECT p.id,p.mint,e.strategy,e.version,r.run_id,
- pred.prediction->>'action',pred.prediction->>'reason',cap.next_entry
+ pred.prediction->>'action',pred.prediction->>'reason',cap.next_entry,ai.revision,ai.enabled,ai.model,review.result
  FROM token_security_snapshots p CROSS JOIN paper_engine e
  JOIN paper_capacity cap USING(session_id)
+ CROSS JOIN ai_integration ai
+ LEFT JOIN ai_reviews review ON ai.enabled AND review.revision=ai.revision AND review.screen_id=p.id
+ AND review.session_id=e.session_id AND review.strategy=e.strategy
  LEFT JOIN paper_screen_model r ON e.strategy=$2 AND r.screen_id=p.id
  LEFT JOIN research_predictions pred ON pred.run_id=r.run_id AND pred.screen_id=p.id
  AND pred.prediction->>'mint'=p.mint
  WHERE e.session_id=$3 AND e.state='RUNNING' AND e.fault='' AND e.exit_heartbeat>now()-interval '12 seconds' AND e.recovered_at IS NOT NULL AND e.last_audit>now()-interval '12 seconds'
+ AND (review.id IS NULL OR review.result<>'' OR coalesce(review.started_at + interval '52 seconds', review.created_at + interval '25 seconds') < now())
  AND (e.strategy<>$2 OR pred.screen_id IS NOT NULL)
  AND (p.report->>'verdict'='PASS' OR (e.strategy IN ($2,$4) AND p.sample_eligible)) AND p.rule_version=$1 AND p.observed_at>=now()-interval '90 seconds'
  AND NOT EXISTS(SELECT 1 FROM paper_decisions d WHERE d.screen_id=p.id AND d.session_id=e.session_id)
  AND NOT EXISTS(SELECT 1 FROM token_security_snapshots n WHERE n.discovery=p.discovery AND n.id>p.id)
  AND cap.next_entry>0 AND cap.equity IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM paper_positions pos WHERE pos.session_id=e.session_id AND pos.mint=p.mint AND pos.state<>'CLOSED')
- ORDER BY p.id DESC LIMIT 1`, shield.Version, paper.CandidatePolicy, s.SessionID, paper.SamplePolicy).Scan(&id, &mint, &strategy, &version, &run, &prediction, &reason, &entryCost)
+ ORDER BY (review.result IN ('PASS','WAIT')) DESC NULLS LAST,p.id DESC LIMIT 1`, shield.Version, paper.CandidatePolicy, s.SessionID, paper.SamplePolicy).Scan(&id, &mint, &strategy, &version, &run, &prediction, &reason, &entryCost, &aiRevision, &aiEnabled, &aiModel, &reviewResult)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -227,6 +238,42 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 	if signal == "" && decision.Reason == "QUALIFIED" {
 		decision.Reason = "MISSING_SIGNAL"
 	}
+	var reviewedModel *string
+	if aiEnabled && decision.Reason == "QUALIFIED" {
+		if !reviewResult.Valid {
+			// Enqueue only numeric market evidence. The network call runs independently
+			// of both quote acquisition and position management.
+			market := map[string]any{
+				"policy": strategy, "localScore": decision.Score, "shieldVerdict": d.Report.Verdict,
+				"marketCapUsd": d.Evidence.Pair.MarketCap, "liquidityUsd": d.Evidence.Pair.Liquidity.USD,
+			}
+			for _, name := range []string{"netVolumeFlow1h", "organicBuyPct1h", "top10ObservedPct"} {
+				if value, ok := d.Report.Features[name]; ok {
+					market[name] = value
+				}
+			}
+			for _, interval := range []string{"m5", "h1"} {
+				if value, ok := d.Evidence.Pair.PriceChange[interval]; ok {
+					market["priceChangePct_"+interval] = value
+				}
+			}
+			features, err := json.Marshal(market)
+			if err != nil {
+				return err
+			}
+			_, err = s.DB.ExecContext(ctx, `INSERT INTO ai_reviews(revision,model,session_id,screen_id,strategy,features)
+				VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, aiRevision, aiModel, s.SessionID, id, strategy, features)
+			return err
+		}
+		reviewedModel = &aiModel
+		switch reviewResult.String {
+		case "PASS":
+		case "":
+			decision.Reason = "AI_REVIEW_TIMEOUT"
+		default:
+			decision.Reason = "AI_" + reviewResult.String
+		}
+	}
 	var buy, reverse shield.Quote
 	if decision.Reason == "QUALIFIED" {
 		amount := strconv.FormatInt(entryCost, 10)
@@ -245,6 +292,11 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 	return s.paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
 		if e.Version != version || e.Strategy != strategy || e.State != "RUNNING" || e.Fault != "" || !e.Heartbeat.Valid || time.Since(e.Heartbeat.Time) > 12*time.Second {
 			return nil
+		}
+		// A settings change invalidates any in-flight local or cloud entry assessment.
+		var activeRevision int64
+		if err := tx.QueryRowContext(ctx, "SELECT revision FROM ai_integration WHERE singleton FOR SHARE").Scan(&activeRevision); err != nil || activeRevision != aiRevision {
+			return err
 		}
 		// Serialize against Phase 2 commits immediately before accepting the paper fill.
 		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(64721,2)"); err != nil {
@@ -326,7 +378,7 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 			}
 		}
 		components, _ := json.Marshal(decision.Components)
-		_, err = tx.ExecContext(ctx, `INSERT INTO paper_decisions(screen_id,session_id,policy,action,reason,score,components,research_run) VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, id, e.ID, strategy, action, decision.Reason, decision.Score, components, run)
+		_, err = tx.ExecContext(ctx, `INSERT INTO paper_decisions(screen_id,session_id,policy,action,reason,score,components,research_run,ai_model) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id, e.ID, strategy, action, decision.Reason, decision.Score, components, run, reviewedModel)
 		if err != nil {
 			return err
 		}

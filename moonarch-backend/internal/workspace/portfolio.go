@@ -12,18 +12,28 @@ import (
 
 var ErrSession = errors.New("unknown workspace session")
 
-// AR-S1 executes locally. This build has no metered inference transport.
 type AIBudget struct {
 	CloudEnabled bool   `json:"cloudEnabled"`
 	DailyUSD     string `json:"dailyUsd"`
 	MonthlyUSD   string `json:"monthlyUsd"`
 	Requests     int64  `json:"requests"`
+	ReservedUSD  string `json:"reservedUsd"`
 	SpentUSD     string `json:"spentUsd"`
 }
 
-func PaperBudget() AIBudget {
-	return AIBudget{DailyUSD: "0.20", MonthlyUSD: "5.00", SpentUSD: "0.00"}
+func readAIBudget(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}) (AIBudget, error) {
+	b := AIBudget{DailyUSD: "0.20", MonthlyUSD: "5.00"}
+	err := q.QueryRowContext(ctx, `SELECT enabled,u.requests,u.spent,u.reserved FROM ai_integration
+		CROSS JOIN LATERAL (SELECT count(*) requests,
+		round(coalesce(sum(spent_nusd),0)/1000000000.0,8)::text spent,
+		round(coalesce(sum(reserved_nusd) FILTER(WHERE spent_nusd IS NULL),0)/1000000000.0,8)::text reserved
+		FROM ai_reviews WHERE started_at>=`+monthStart+`) u WHERE singleton`).Scan(&b.CloudEnabled, &b.Requests, &b.SpentUSD, &b.ReservedUSD)
+	return b, err
 }
+
+func (s Store) AIBudget(ctx context.Context) (AIBudget, error) { return readAIBudget(ctx, s.DB) }
 
 type Portfolio struct {
 	Growth         *PaperGrowth `json:"growth,omitempty"`
@@ -112,12 +122,15 @@ const positionPayload = `p.payload || coalesce(caps.markets,'{}'::jsonb) || json
 
 func (s Store) Portfolio(ctx context.Context, session string) (Portfolio, error) {
 	p := Portfolio{Session: session, AsOf: time.Now().UTC(), State: "OBSERVING", Rows: json.RawMessage("[]"), Recent: json.RawMessage("[]"), Ledger: json.RawMessage("[]"), History: json.RawMessage("[]"), Decisions: json.RawMessage("[]")}
-	p.Budget = PaperBudget()
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return p, err
 	}
 	defer tx.Rollback()
+	p.Budget, err = readAIBudget(ctx, tx)
+	if err != nil {
+		return p, err
+	}
 	err = tx.QueryRowContext(ctx, "SELECT mode FROM workspace_sessions WHERE id=$1", session).Scan(&p.Mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrSession
@@ -174,7 +187,7 @@ func (s Store) Portfolio(ctx context.Context, session string) (Portfolio, error)
 		{&p.Rows, `SELECT ` + positionPayload + ` AS row FROM paper_strategy_positions p ` + positionMarkets + ` WHERE p.session_id=$1 AND p.state<>'CLOSED' ORDER BY p.id`},
 		{&p.Recent, `SELECT ` + positionPayload + ` AS row FROM (SELECT payload,closed_at FROM paper_strategy_positions WHERE session_id=$1 AND state='CLOSED' ORDER BY closed_at DESC LIMIT 5) p ` + positionMarkets + ` ORDER BY p.closed_at DESC`},
 		{&p.Ledger, `SELECT jsonb_build_object('id',id::text,'position',position_id::text,'side',side,'cash',cash_delta::text,'reserve',reserve_delta::text,'feeBuffer',fee_delta::text,'fee',fee_cost::text,'quantity',token_delta::text,'net',realized::text,'at',posted_at) row FROM paper_ledger WHERE position_id IN (SELECT id FROM paper_positions WHERE session_id=$1) ORDER BY id DESC LIMIT 10`},
-		{&p.Decisions, `SELECT jsonb_build_object('screen',screen_id::text,'action',action,'policy',policy,'researchRun',research_run,'score',score,'reason',reason,'components',components,'at',observed_at) row FROM paper_decisions WHERE session_id=$1 ORDER BY observed_at DESC LIMIT 8`},
+		{&p.Decisions, `SELECT jsonb_build_object('screen',screen_id::text,'action',action,'policy',policy,'researchRun',research_run,'aiModel',ai_model,'score',score,'reason',reason,'components',components,'at',observed_at) row FROM paper_decisions WHERE session_id=$1 ORDER BY observed_at DESC LIMIT 8`},
 		{&p.History, `SELECT jsonb_build_object('at',observed_at,'price',(equity_units/1000000.0)::text) row FROM (SELECT observed_at,equity_units FROM paper_events WHERE session_id=$1 ORDER BY sequence DESC LIMIT 300) h ORDER BY observed_at`},
 	} {
 		var raw []byte

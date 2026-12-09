@@ -14,15 +14,18 @@ import {
   Metric,
 } from "../ui/components";
 
+import { OpenAIIntegration } from "../settings/openai-integration";
 import { Wallet } from "../wallet/wallet";
 import { SmartMoney } from "../smart-money/activity";
 import { Research } from "./research";
 import { WorkspaceShell } from "../ui/workspace-shell";
+import { Skeleton } from "../ui/skeleton";
+import { useLiveClock } from "../ui/use-live-clock";
 import { Icon } from "../ui/icons";
 import { decimal } from "../ui/numbers";
 import {
   menuHref,
-  stageMenus,
+  isStage,
   type Menu,
   type Mode,
   type Stage,
@@ -89,7 +92,7 @@ function time(value?: string | null) {
 function FlowTable({ snapshot }: { snapshot?: Snapshot | null }) {
   return (
     <div className="tablewrap">
-      <table>
+      <table className="activity-table">
         <thead>
           <tr>
             <th>WINDOW</th>
@@ -109,7 +112,7 @@ function FlowTable({ snapshot }: { snapshot?: Snapshot | null }) {
                 <td>
                   {b != null && s != null && b + s > 0 ? (
                     <span className="bar market-flow">
-                      <i style={{ width: (100 * b) / (b + s) + "%" }} />
+                      <i style={{ transform: `scaleX(${b / (b + s)})` }} />
                     </span>
                   ) : (
                     "—"
@@ -133,15 +136,14 @@ export default function Terminal({ menu, label }: MenuProps) {
 function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
   const router = useRouter();
   const params = useSearchParams();
+  const stageParam = params.get("stage");
+  const activityStage = isStage(stageParam) ? stageParam : "scanning";
   const hasChart = menu === "overview" || menu === "auto-trade";
   const needsDesk = !["research-lab", "wallet", "smart-money"].includes(menu);
-  const needsClock =
-    hasChart || ["positions", "trade-journal", "engine-health"].includes(menu);
 
   const [response, setResponse] = useState<Workspace | null>(null);
   const [failedMode, setFailedMode] = useState<Mode | null>(null);
   const [refresh, setRefresh] = useState(0);
-  const [clock, setClock] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
@@ -166,15 +168,11 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
       }
     }
     void read();
-    const tick = needsClock
-      ? setInterval(() => setClock(Date.now()), 1000)
-      : undefined;
     return () => {
       controller.abort();
       clearTimeout(timer);
-      clearInterval(tick);
     };
-  }, [mode, refresh, needsClock]);
+  }, [mode, refresh]);
   function select(next: Mode) {
     if (mode === next) return;
     const url = new URL(window.location.href);
@@ -209,9 +207,12 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
     growthExit = `$${amount(growth.profitTargetMin)}–$${amount(growth.profitTargetMax)} net`;
   }
   const offline = failedMode === mode;
-  const stale =
-    snap &&
-    clock > Date.parse(snap.observedAt) + (feed?.maxAgeSeconds ?? 90) * 1000;
+  const workspacePending = !data && !offline;
+  const deskPending = !desk && !offline && paperDesk.connection === "Connecting";
+  const stale = useLiveClock(clock =>
+    !!snap && clock > Date.parse(snap.observedAt) + (feed?.maxAgeSeconds ?? 90) * 1000,
+    hasChart && !!snap,
+  );
   const marketConnected =
     update && feed === update && paperDesk.connection === "Streaming";
   const status =
@@ -228,10 +229,12 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
               : "Unavailable";
   const paper = mode === "PAPER";
   const holding = desk?.rows.some((position) => position.state !== "BUY_PENDING");
-  const equity =
+  const equity = useLiveClock(clock =>
     desk && holding && portfolioValuationAt(desk.rows, clock || Date.parse(desk.asOf)) == null
       ? null
-      : desk?.equity;
+      : desk?.equity,
+    hasChart && !!holding,
+  );
   const lastEquity = paperDesk.lastEquity;
   const equityNote = equity == null && lastEquity
     ? "Last valuation · " + time(lastEquity.at)
@@ -259,10 +262,10 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
         }[state] ?? state)
       : "Connecting";
   function selectStage(stage: Stage) {
-    router.push(menuHref(stageMenus[stage], mode, stage));
+    router.push(menuHref("trading-activity", mode, stage), { scroll: menu !== "trading-activity" });
   }
 
-  const engine = (
+  const engine = deskPending ? <Card className="hero"><div className="engine-head"><Skeleton label="Loading autonomous engine" /></div></Card> : (
     <Card className="hero" aria-label="Autonomous engine">
       <div className="engine-head">
         <span className="engine-icon">
@@ -297,7 +300,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
         </div>
         <ButtonLink
           variant="primary"
-          href={menuHref("token-intelligence", mode)}
+          href={menuHref("trading-activity", mode, "rejected")}
         >
           Review decisions <Icon name="arrow" size={15} />
         </ButtonLink>
@@ -357,18 +360,21 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
   const metrics = (
     <div className="grid g4 portfolio-metrics">
       <Metric
+        loading={workspacePending}
         icon="wallet"
         label="Initial virtual capital"
         value={capital == null ? "—" : usd.format(capital)}
         note="Protected reserve included"
       />
       <Metric
+        loading={deskPending}
         icon="trend"
         label="Virtual equity"
         value={equity != null ? "$" + amount(equity) : lastEquity?.price != null ? navAmount(lastEquity.price) : "—"}
         note={equityNote}
       />
       <Metric
+        loading={deskPending}
         icon="positions"
         label="Realized net P&L"
         value={desk ? "$" + amount(desk.realized) : "—"}
@@ -386,6 +392,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
         }
       />
       <Metric
+        loading={deskPending}
         icon="exposure"
         label="Open exposure"
         value={desk ? "$" + amount(desk.exposure) : "—"}
@@ -397,6 +404,8 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
   );
   const chart = (
     <PriceChart
+      marketPending={workspacePending && !feed}
+      portfolioPending={deskPending}
       portfolioFirst={menu === "auto-trade"}
       history={archive?.history}
       observations={update?.history}
@@ -410,7 +419,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
       asOf={desk?.asOf}
     />
   );
-  const controls = (
+  const controls = deskPending ? <Card><CardHeader title="Engine controls" /><Skeleton label="Loading engine controls" /></Card> : (
     <Card id="engine-controls" className="engine-controls">
       <CardHeader title="Engine controls">
         <Badge tone="violet">SAFE MODE</Badge>
@@ -509,13 +518,13 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
         <CardHeader title="Order flow">
           <Badge>ORCA</Badge>
         </CardHeader>
-        <FlowTable snapshot={snap} />
+        {workspacePending && !feed ? <Skeleton variant="table" label="Loading order flow" /> : <FlowTable snapshot={snap} />}
       </Card>
       <Card>
         <CardHeader title="Market snapshot">
           <Badge tone={status === "Current" ? "good" : "warn"}>{status}</Badge>
         </CardHeader>
-        <dl className="kv">
+        {workspacePending && !feed ? <Skeleton label="Loading market snapshot" /> : <dl className="kv">
           <dt>Market</dt>
           <dd>SOL / USDC</dd>
           <dt>Reference price</dt>
@@ -534,7 +543,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
           <dd>{snap?.change24h == null ? "—" : decimal.format(snap.change24h) + "%"}</dd>
           <dt>Observed at</dt>
           <dd>{time(snap?.observedAt)}</dd>
-        </dl>
+        </dl>}
         {feed && (
           <Note>
             <a
@@ -549,12 +558,12 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
       </Card>
     </div>
   );
-  const health = (
-    <EngineHealth clock={clock} desk={desk} connection={paperDesk.connection} />
+  const health = deskPending ? <Card><CardHeader title="Engine health" /><Skeleton label="Loading engine health" /></Card> : (
+    <EngineHealth desk={desk} connection={paperDesk.connection} />
   );
-  const usage = <AiUsage desk={desk} />;
-  const ledger = <PaperLedger desk={desk} />;
-  const feeds = <Ingestion sources={data?.sources} offline={offline} />;
+  const usage = deskPending ? <Card><CardHeader title="AI usage &amp; cost" /><Skeleton label="Loading AI usage" /></Card> : <AiUsage desk={desk} />;
+  const ledger = deskPending ? <Card className="stack"><Skeleton variant="table" label="Loading ledger" /></Card> : <PaperLedger desk={desk} />;
+  const feeds = workspacePending ? <Card className="stack"><CardHeader title="Market feeds" /><Skeleton label="Loading market feeds" /></Card> : <Ingestion sources={data?.sources} offline={offline} />;
 
   function screening(stage: Stage, view: "all" | "lifecycle" | "decisions") {
     return (
@@ -563,8 +572,8 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
         view={view}
         stage={stage}
         select={selectStage}
-        clock={clock}
         desk={desk}
+        deskPending={deskPending}
         command={paperDesk.command}
       />
     );
@@ -577,7 +586,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
           <>
             {metrics}
             {engine}
-            <Screener clock={clock} pushed={paperDesk.scanner} streaming={paperDesk.connection === "Streaming"} />
+            <Screener pushed={paperDesk.scanner} streaming={paperDesk.connection === "Streaming"} />
             <div className="grid gtrade stack portfolio-panels">
               {chart}
               {controls}
@@ -600,8 +609,6 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
             {market}
           </>
         );
-      case "token-radar":
-        return screening("scanning", "lifecycle");
       case "smart-money":
         return <SmartMoney />;
       case "strategies":
@@ -610,37 +617,30 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
             <CardHeader title="Strategy registry">
               <ButtonLink href={menuHref("research-lab", mode)}>Walk-forward results</ButtonLink>
             </CardHeader>
-            <div className="tablewrap"><table>
+            {deskPending ? <Skeleton variant="table" label="Loading strategy registry" /> : <div className="tablewrap"><table>
               <thead><tr>{["Policy", "Entry decision", "Net TP / SL", "Max hold", "Workspace"].map(title => <th key={title}>{title}</th>)}</tr></thead>
               <tbody>{paperStrategies.map(policy => <tr key={policy}>
                 <td>{policy}</td><td>{policy === paperStrategies[0] ? "Baseline score ≥85" : policy === paperStrategies[1] ? "Calibrated model BUY" : "Eligible simulation sample"}</td>
                 <td>{policy === paperStrategies[1] ? `${growthExit} / −2%` : "+3% / −2%"}</td>
                 <td>{desk?.growth && policy === paperStrategies[1] ? "90 min" : "180 s"}</td>
-                <td><Badge tone={desk?.strategy === policy ? "good" : ""}>{!desk ? "Loading…" : desk.strategy === policy ? "Selected" : "Available"}</Badge></td>
+                <td><Badge tone={desk?.strategy === policy ? "good" : ""}>{!desk ? "Unavailable" : desk.strategy === policy ? "Selected" : "Available"}</Badge></td>
               </tr>)}</tbody>
-            </table></div>
+            </table></div>}
             <Note>AR-Sample collects outcomes with virtual capital. Each fill requires fresh buy and reverse quotes.</Note>
             <ButtonLink href={menuHref("auto-trade", mode)}>Select strategy</ButtonLink>
           </Card>
         );
-      case "token-intelligence":
-        return screening(
-          params.get("stage") === "candidates" ? "candidates" : "rejected",
-          "lifecycle",
-        );
-      case "positions":
-        return screening("active", "lifecycle");
-      case "trade-journal":
+      case "trading-activity":
         return (
-          <>
-            {screening("closed", "lifecycle")}
-            {ledger}
-          </>
+          <div className="trading-activity">
+            {screening(activityStage, "lifecycle")}
+            {activityStage === "closed" && ledger}
+          </div>
         );
       case "risk-center":
         return screening("active", "decisions");
       case "settings":
-        return controls;
+        return <div className="grid"><OpenAIIntegration />{controls}</div>;
       case "engine-health":
         return (
           <>
@@ -649,7 +649,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
           </>
         );
       case "ai-usage":
-        return usage;
+        return <div className="grid">{usage}<OpenAIIntegration /></div>;
       case "wallet":
         return <Wallet mode={mode} />;
       case "research-lab":

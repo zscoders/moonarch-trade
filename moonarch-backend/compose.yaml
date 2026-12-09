@@ -23,6 +23,12 @@ services:
     environment:
       DATABASE_URL: postgres://moonarch@db/moonarch?sslmode=disable
       MOONARCH_CONTROL_TOKEN_FILE: /var/lib/moonarch-control/key
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      MOONARCH_PUBLIC_ORIGIN: ${MOONARCH_PUBLIC_ORIGIN:-http://localhost:${MOONARCH_WEB_PORT:-3100}}
+      MOONARCH_GOOGLE_LOCAL_ENROLLMENT: ${MOONARCH_GOOGLE_LOCAL_ENROLLMENT:-false}
+      MOONARCH_GOOGLE_OPERATOR_EMAIL: ${MOONARCH_GOOGLE_OPERATOR_EMAIL:-}
+      MOONARCH_PROBE_TOKEN: ${MOONARCH_PROBE_TOKEN:-}
       MOONARCH_LISTEN: 0.0.0.0:8180
       MOONARCH_SCREEN_INTERVAL: ${MOONARCH_SCREEN_INTERVAL:-5s}
       HELIUS_API_KEY: ${HELIUS_API_KEY:-}
@@ -65,6 +71,8 @@ services:
     mem_limit: 96m
   qualification:
     profiles: [qualification]
+    environment:
+      MOONARCH_PROBE_TOKEN: ${MOONARCH_PROBE_TOKEN:-}
     build: ./services/qualification
     command: ["soak", "--db", "/evidence/${MOONARCH_QUALIFICATION_RUN:-phase6}.sqlite3"]
     depends_on:

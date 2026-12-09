@@ -5,6 +5,8 @@ import { Badge, Card, CardHeader, Empty, Note } from "../ui/components";
 import { Icon } from "../ui/icons";
 import { CopyContract } from "../ui/copy-contract";
 import { marketCap } from "../ui/numbers";
+import { useLiveClock } from "../ui/use-live-clock";
+import { Skeleton } from "../ui/skeleton";
 
 type Scan = {
   sampleEligible: boolean;
@@ -112,7 +114,8 @@ function DiscoveryList({ pools }: { pools: Scanner["discoveries"] }) {
   </details>;
 }
 
-export function Screener({ clock, pushed, streaming }: { clock: number; pushed: ScannerReading | null; streaming: boolean }) {
+export const Screener = memo(function Screener({ pushed, streaming }: { pushed: ScannerReading | null; streaming: boolean }) {
+  const clock = useLiveClock(time => time);
   const [polled, setRead] = useState<ScannerReading | null>(null);
   const streamFresh = streaming && !!pushed && clock - pushed.receivedAt < 22_000;
   const read = pushed && (!polled || Date.parse(pushed.data.asOf) >= Date.parse(polled.data.asOf)) ? pushed : polled;
@@ -152,8 +155,7 @@ export function Screener({ clock, pushed, streaming }: { clock: number; pushed: 
   const watches = data?.watchlist.filter(freshPair) ?? [];
   let watchEmpty = "No fresh pool meets the momentum filters.";
   if (offline && !streamFresh) watchEmpty = "Watchlist connection lost.";
-  else if (!data) watchEmpty = "Loading momentum observations…";
-  else if (data.watchlist.length && !watches.length)
+  else if (data?.watchlist.length && !watches.length)
     watchEmpty = "Watch observations expired. Waiting for the next market reading.";
   else if (!rows.some((row) => freshPair(row) && row.marketCapUsd != null && row.change5mPct != null && row.buys5m != null && row.sells5m != null))
     watchEmpty = "Waiting for recent screens with a fresh market cap, price change and trade counts.";
@@ -178,11 +180,12 @@ export function Screener({ clock, pushed, streaming }: { clock: number; pushed: 
         <div className="feed-scroll" role="region" aria-label="Recent screens" tabIndex={0}>
           {!!data?.discoveries?.length && <DiscoveryList pools={data.discoveries} />}
           {rows.length ? (
-            <table className="feed-table scan-table">
+            <table className="activity-table feed-table scan-table">
               <thead><tr><th scope="col">Token</th><th scope="col">Gate result</th><th scope="col" className="feed-shield">Shield</th><th className="scan-time" scope="col">Time · WIB</th></tr></thead>
               <tbody>{rows.map(scan => <ScreenRow key={scan.snapshot} scan={scan} />)}</tbody>
             </table>
-          ) : <Empty role="status">{offline ? "Screening feed unavailable. Reconnecting…" : data ? "Awaiting the first completed screen." : "Loading recorded screens…"}</Empty>}
+          ) : !data && !offline ? <Skeleton variant="table" label="Loading market scanner" /> :
+            <Empty role="status">{offline ? "Screening feed unavailable. Reconnecting…" : "Awaiting the first completed screen."}</Empty>}
         </div>
       </Card>
       <Card className="feed-panel" aria-labelledby="watch-title">
@@ -190,7 +193,7 @@ export function Screener({ clock, pushed, streaming }: { clock: number; pushed: 
         <Note>$100k–$50M cap · Rising price and more buys than sells over 5m.</Note>
         <div className="feed-scroll" role="region" aria-label="Momentum rankings" tabIndex={0}>
           {watches.length ? (
-            <table className="feed-table watch-table">
+            <table className="activity-table feed-table watch-table">
               <thead><tr><th scope="col">Token</th><th scope="col">Mcap</th><th scope="col" aria-sort="descending">5m ↓</th><th scope="col" className="feed-shield">Shield</th></tr></thead>
               <tbody>{watches.map(scan => (
                 <tr key={scan.pool}>
@@ -204,10 +207,10 @@ export function Screener({ clock, pushed, streaming }: { clock: number; pushed: 
                 </tr>
               ))}</tbody>
             </table>
-          ) : <Empty>{watchEmpty}</Empty>}
+          ) : !data && !offline ? <Skeleton variant="table" label="Loading momentum watch" /> : <Empty>{watchEmpty}</Empty>}
         </div>
         <Note className="watch-counts">{data ? `${count.format(data.counts.candidates)} passed · ${count.format(data.counts.rejected)} blocked` : "Awaiting AR-Shield counts"} · Latest result per pool</Note>
       </Card>
     </div>
   );
-}
+});

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import type { Mode } from "../navigation";
 import { Badge, Button, Card, CardHeader, Note } from "../ui/components";
 import { displayUnits } from "../ui/numbers";
+import { Skeleton } from "../ui/skeleton";
 
 type Holding = {
   mint: string;
@@ -62,7 +63,7 @@ function BalancePage({ mode, address, page, changePage, reload }: Props & {
     return () => controller.abort();
   }, [address, mode, page]);
   if (error) return <><p role="alert" className="notice">{error}</p><Button onClick={reload}>Refresh balance</Button></>;
-  if (!data) return <Note role="status">Reading mainnet balances…</Note>;
+  if (!data) return <Skeleton variant="table" label="Loading mainnet balances" />;
   const paged = page > 1 || data.hasMore;
   return (
     <>
@@ -85,7 +86,7 @@ function BalancePage({ mode, address, page, changePage, reload }: Props & {
         </div>
       ) : <Note>{page === 1 ? "No Solana balances found." : "No assets on this page."}</Note>}
       <Note>Checked {new Date(data.readAt).toLocaleTimeString()}{paged && ` · Page ${page}`}</Note>
-      <div className="actions">
+      <div className="actions stack">
         <Button onClick={reload}>Refresh balance</Button>
         {page > 1 && <Button onClick={() => changePage(page - 1)}>Previous assets</Button>}
         {data.hasMore && <Button onClick={() => changePage(page + 1)}>More assets</Button>}

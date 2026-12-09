@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import Terminal from "./auto-trade/terminal";
+import Loading from "./loading";
 import { menus, type Menu } from "./navigation";
 
 const labels = new Map<Menu, string>();
@@ -13,7 +14,7 @@ export function workspacePage(menu: Menu) {
   const label = labels.get(menu)!;
   function Page() {
     return (
-      <Suspense fallback={<main className="loading">Loading workspace…</main>}>
+      <Suspense fallback={<Loading />}>
         <Terminal menu={menu} label={label} />
       </Suspense>
     );

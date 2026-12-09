@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ComponentProps, ReactNode } from "react";
 import { Icon, type IconName } from "./icons";
+import { Skeleton } from "./skeleton";
 
 function classes(...names: (string | undefined | false)[]) {
   return names.filter(Boolean).join(" ");
@@ -118,12 +119,14 @@ export function Metric({
   note,
   tone,
   icon,
+  loading = false,
 }: {
   label: ReactNode;
   value: ReactNode;
   note: ReactNode;
   tone?: string;
   icon?: IconName;
+  loading?: boolean;
 }) {
   return (
     <Card as="div" className="metric">
@@ -131,7 +134,9 @@ export function Metric({
         {label}
         {icon && <Icon name={icon} size={17} />}
       </div>
-      <strong className={classes("value", tone)}>{value}</strong>
+      <strong className={classes("value", tone)}>{loading
+        ? <Skeleton variant="value" label={typeof label === "string" ? "Loading " + label : "Loading metric"} />
+        : value}</strong>
       <Note>{note}</Note>
     </Card>
   );

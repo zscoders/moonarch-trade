@@ -1,4 +1,4 @@
-import { base, capability, selected } from "../backend";
+import { operatorToken, base, capability, selected } from "../../backend";
 export async function GET(req: Request) {
   const p = new URL(req.url).searchParams,
     id = p.get("sessionId");
@@ -13,7 +13,7 @@ export async function GET(req: Request) {
     if (p.get("market") === "1") url.searchParams.set("market", "1");
     if (p.get("scanner") === "1") url.searchParams.set("scanner", "1");
     if (p.get("compact") === "1") url.searchParams.set("compact", "1");
-    const socket = new WebSocket(url, ["moonarch.v1", "auth." + key]);
+    const socket = new WebSocket(url, ["moonarch.v1", "auth." + key, "session." + await operatorToken()]);
     let ended = false;
     const encoder = new TextEncoder();
     const stream = new ReadableStream<Uint8Array>({
@@ -50,7 +50,8 @@ export async function GET(req: Request) {
         "X-Accel-Buffering": "no",
       },
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof Response) return error;
     return new Response(null, { status: 503 });
   }
 }

@@ -66,7 +66,7 @@ healthy() {
   stack "$1" up -d --wait --wait-timeout 180 db api &&
     stack "$1" up -d --wait --wait-timeout 180 &&
     curl -fsS --max-time 10 http://127.0.0.1:8180/readyz >/dev/null &&
-    curl -fsS --max-time 10 http://127.0.0.1:3100/api/screener >/dev/null
+    curl -fsS --max-time 10 http://127.0.0.1:3100/api/auth/session >/dev/null
 }
 stack "$target" config --quiet
 stack "$target" pull

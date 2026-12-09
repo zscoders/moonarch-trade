@@ -15,6 +15,7 @@ import {
 } from "../ui/components";
 
 import { useSearchParams } from "next/navigation";
+import { Skeleton } from "../ui/skeleton";
 import { useEffect, useState } from "react";
 
 type Head = { train: number; calibration: number; state: string };
@@ -165,13 +166,11 @@ export function Research({ mode }: { mode: "PAPER" | "SHADOW" }) {
           )}
         </p>
       )}
-      {!r ? (
+      {!result && !error ? <Card><Skeleton variant="table" label="Loading research run" /></Card> : !r ? (
         <Card as="div" className="empty">
           {error
             ? "Awaiting research data."
-            : !result
-              ? "Loading research run…"
-              : "Awaiting the first local training run."}
+            : "Awaiting the first local training run."}
         </Card>
       ) : (
         <>

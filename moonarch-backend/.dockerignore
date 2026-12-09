@@ -1,4 +1,5 @@
 .git
 .github
 .env*
+client_secret_*.json
 *.test

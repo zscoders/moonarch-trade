@@ -58,7 +58,11 @@ func TestPaperUIWorkers(t *testing.T) {
 	if err = engine.AuditPaper(ctx, true); err != nil {
 		t.Fatal(err)
 	}
-	api := httpapi.New(s, strings.TrimSpace(string(secret)))
+	auth, err := httpapi.GoogleAuthFromEnv(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api := httpapi.New(s, strings.TrimSpace(string(secret)), auth)
 	defer api.Shutdown()
 	go func() {
 		addr := os.Getenv("MOONARCH_PAPER_UI_ADDR")

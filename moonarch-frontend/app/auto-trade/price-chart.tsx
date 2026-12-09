@@ -1,6 +1,7 @@
 "use client";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge, Card, CardHeader, Choice, Empty } from "../ui/components";
+import { Skeleton } from "../ui/skeleton";
 import {
   chartSamples,
   type PricePoint,
@@ -87,15 +88,21 @@ function buildPlot(samples: Sample[], capital: boolean, width: number, height: n
   return { points, first, last, high, low, left, right, top, bottom, x, y, paths };
 }
 
-function nearestIndex(points: { time: number }[], time: number) {
+function lowerBound(points: { time: number }[], time: number) {
   let lo = 0;
-  let hi = points.length - 1;
+  let hi = points.length;
   while (lo < hi) {
     const mid = Math.floor((lo + hi) / 2);
     if (points[mid].time < time) lo = mid + 1;
     else hi = mid;
   }
-  return lo > 0 && time - points[lo - 1].time < points[lo].time - time ? lo - 1 : lo;
+  return lo;
+}
+
+function nearestIndex(points: { time: number }[], time: number) {
+  const next = lowerBound(points, time);
+  if (next === points.length) return next - 1;
+  return next > 0 && time - points[next - 1].time < points[next].time - time ? next - 1 : next;
 }
 
 const Plot = memo(function Plot({
@@ -271,6 +278,8 @@ const Plot = memo(function Plot({
 });
 
 type Props = {
+  marketPending: boolean;
+  portfolioPending: boolean;
   portfolioFirst: boolean;
   history?: PricePoint[];
   snapshot?: Snapshot | null;
@@ -285,6 +294,8 @@ type Props = {
 };
 
 export const PriceChart = memo(function PriceChart({
+  marketPending,
+  portfolioPending,
   portfolioFirst,
   history = emptyHistory,
   snapshot,
@@ -313,13 +324,13 @@ export const PriceChart = memo(function PriceChart({
   const setHours = capital ? setCapitalHours : setMarketHours;
   const market = useMemo(
     () =>
-      chartSamples(
+      capital ? [] : chartSamples(
         [...history, ...observations],
         snapshot
           ? { at: snapshot.observedAt, price: snapshot.priceUsd }
           : undefined,
       ),
-    [history, observations, snapshot],
+    [capital, history, observations, snapshot],
   );
   const nav = useMemo(
     () =>
@@ -336,11 +347,8 @@ export const PriceChart = memo(function PriceChart({
   );
   const series = capital ? nav : market;
   const endTime = capital && asOf ? Date.parse(asOf) : series.at(-1)?.time;
-  const samples = useMemo(() => {
-    return endTime != null
-      ? series.filter((p) => p.time >= endTime - hours * 3600000)
-      : [];
-  }, [series, hours, endTime]);
+  const start = endTime == null ? series.length : lowerBound(series, endTime - hours * 3600000);
+  const samples = useMemo(() => series.slice(start), [series, start]);
   const current = series.findLast(p => p.value != null);
   const hasPoints = samples.some((p) => p.value != null);
   const state = capital ? portfolioStatus : status;
@@ -380,6 +388,8 @@ export const PriceChart = memo(function PriceChart({
       </div>
       {hasPoints ? (
         <Plot key={basis + hours} samples={samples} capital={capital} />
+      ) : (capital ? portfolioPending : marketPending) ? (
+        <div className="chart-empty"><Skeleton label="Loading chart observations" /></div>
       ) : (
         <Empty className="chart-empty">{capital && current ? "No recorded valuation in this time range." : "Awaiting recorded samples."}</Empty>
       )}

@@ -60,7 +60,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server := httpapi.New(store, key)
+	auth, err := httpapi.GoogleAuthFromEnv(store)
+	if err != nil {
+		return err
+	}
+	server := httpapi.New(store, key, auth)
 	addr := os.Getenv("MOONARCH_LISTEN")
 	if addr == "" {
 		addr = "127.0.0.1:8180"
@@ -74,6 +78,10 @@ func run() error {
 	jupiter := market.Jupiter{CatalogMintPage: store.CatalogMintPage, Client: client, APIKey: os.Getenv("JUPITER_API_KEY")}
 	wake := make(chan struct{}, 1)
 	var workers sync.WaitGroup
+	if key != "" {
+		ai := workspace.NewAIIntegration(store, key)
+		workers.Go(func() { ai.Run(ctx) })
+	}
 	var engines []workspace.Simulator
 	for _, mode := range []string{"PAPER", "SHADOW"} {
 		session, err := store.Session(ctx, mode)

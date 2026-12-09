@@ -4,15 +4,13 @@ export const menus = [
     [
       ["overview", "Overview", "overview"],
       ["engine", "Autonomous Trade", "auto-trade"],
-      ["radar", "Token Radar", "token-radar"],
-      ["shield", "Token Intelligence", "token-intelligence"],
+      ["radar", "Trading Activity", "trading-activity"],
       ["target", "Smart Money", "smart-money"],
     ],
   ],
   [
     "TRADING & ENGINE",
     [
-      ["positions", "Positions", "positions"],
       ["layers", "Strategies", "strategies"],
       ["lab", "Research Lab", "research-lab"],
     ],
@@ -22,7 +20,6 @@ export const menus = [
     [
       ["wallet", "Wallet", "wallet"],
       ["risk", "Risk Center", "risk-center"],
-      ["journal", "Trade Journal", "trade-journal"],
       ["settings", "Settings", "settings"],
       ["cpu", "AI Usage & Cost", "ai-usage"],
       ["engine", "Engine Health", "engine-health"],
@@ -33,19 +30,23 @@ export const menus = [
 export type Menu = NonNullable<(typeof menus)[number][1][number][2]>;
 export type Mode = "PAPER" | "SHADOW";
 
-export const stageMenus = {
-  scanning: "token-radar",
-  candidates: "token-intelligence",
-  active: "positions",
-  closed: "trade-journal",
-  rejected: "token-intelligence",
-} as const satisfies Record<string, Menu>;
-export type Stage = keyof typeof stageMenus;
+export const stages = [
+  ["scanning", "Scanning"],
+  ["candidates", "Candidates"],
+  ["active", "Active Trades"],
+  ["closed", "Closed Trades"],
+  ["rejected", "Rejected"],
+] as const;
+export type Stage = (typeof stages)[number][0];
+
+export function isStage(value: string | null): value is Stage {
+  return stages.some(([id]) => id === value);
+}
 
 export function menuHref(menu: Menu, mode: Mode, stage?: Stage) {
   const query = new URLSearchParams();
   if (mode === "SHADOW") query.set("mode", mode);
-  if (menu === "token-intelligence" && stage === "candidates") {
+  if (menu === "trading-activity" && stage && stage !== "scanning") {
     query.set("stage", stage);
   }
   return "/" + menu + (query.size ? "?" + query : "");

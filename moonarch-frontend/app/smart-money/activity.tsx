@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Badge, Button, Card, CardHeader, Empty, Metric, Note } from "../ui/components";
+import { Skeleton } from "../ui/skeleton";
 
 type Observation = {
   wallet: string; pool: string; symbol: string; screen: string; slot: string;
@@ -33,15 +34,15 @@ export function SmartMoney() {
   return (
     <>
       <div className="grid g3">
-        <Metric label="Observed wallets" value={data?.wallets ?? "—"} note="Distinct measured swap authorities" />
-        <Metric label="Qualified buys" value={data?.rows.filter(row => row.qualified).length ?? "—"} note="Latest unique swap per wallet and pool" />
-        <Metric label="Screens sampled" value={data?.screens ?? "—"} note={data?.screens ? "Through #" + data.through : "Recent market archive"} />
+        <Metric loading={!data && !error} label="Observed wallets" value={data?.wallets ?? "—"} note="Distinct measured swap authorities" />
+        <Metric loading={!data && !error} label="Qualified buys" value={data?.rows.filter(row => row.qualified).length ?? "—"} note="Latest unique swap per wallet and pool" />
+        <Metric loading={!data && !error} label="Screens sampled" value={data?.screens ?? "—"} note={data?.screens ? "Through #" + data.through : "Recent market archive"} />
       </div>
       <Card className="stack">
         <CardHeader title="Wallet activity"><Button onClick={() => refresh(n => n + 1)}>Refresh activity</Button></CardHeader>
         <Note>Measured PumpSwap trades across the latest 256 screens. A buy qualifies with at least three prior matched cycles and 75% gross wins in the same pool.</Note>
         {error && <p className="error" role="alert">Wallet activity is unavailable. Refresh to retry.</p>}
-        {!data ? !error && <Empty>Loading wallet activity…</Empty> : !data.rows.length
+        {!data ? !error && <Skeleton variant="table" label="Loading wallet activity" /> : !data.rows.length
           ? <Empty>No attributable swaps in this sample.</Empty>
           : <div className="tablewrap"><table>
               <thead><tr>{["Wallet", "Pool", "Screen", "Last swap", "Swaps", "Prior cycles", "Gross wins", "Buyer"].map(label => <th key={label}>{label}</th>)}</tr></thead>

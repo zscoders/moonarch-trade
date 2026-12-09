@@ -1,5 +1,6 @@
 """Exercise a temporary, private Docker project. Never attaches to the trading database."""
 import concurrent.futures
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,7 +12,7 @@ from uuid import uuid4
 
 def main():
     project = "moonarch-drill-" + uuid4().hex[:12]
-    env = {**os.environ, "DRILL_CONTROL": secrets.token_hex(32)}
+    env = {**os.environ, "DRILL_CONTROL": secrets.token_hex(32), "DRILL_SESSION": secrets.token_urlsafe(32)}
     def compose(*args):
         return subprocess.check_output(
             ["docker", "compose", "-p", project, "-f", str(Path(__file__).with_name("drill.yaml")), *args],
@@ -19,12 +20,18 @@ def main():
 
     try:
         compose("up", "-d", "--wait", "--wait-timeout", "60")
+        # Authenticate the isolated fixture without contacting an external identity provider.
+        digest = hashlib.sha256(env["DRILL_SESSION"].encode()).hexdigest()
+        compose("exec", "-T", "db", "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c",
+                "INSERT INTO operator_sessions VALUES (decode('" + digest + "','hex'),"
+                "'fixture','fixture@gmail.com',now()+interval '1 hour')")
         # The client shares only the private fixture network. No host port or public egress.
         probe = """import json, os, sys, time, urllib.request, urllib.error
 start = time.monotonic()
 req = urllib.request.Request("http://api:8180" + sys.argv[1],
     data=sys.argv[2].encode() if sys.argv[2] else None,
-    headers={"content-type":"application/json","X-Moonarch-Control":os.environ["DRILL_CONTROL"]})
+    headers={"content-type":"application/json","X-Moonarch-Control":os.environ["DRILL_CONTROL"],
+             "Cookie":"moonarch_operator="+os.environ["DRILL_SESSION"]})
 try:
     r = urllib.request.urlopen(req, timeout=6)
 except urllib.error.HTTPError as e:

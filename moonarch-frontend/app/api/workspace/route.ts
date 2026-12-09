@@ -1,3 +1,4 @@
+import { backendFetch, base } from "../backend";
 export async function GET(request: Request) {
   const mode = new URL(request.url).searchParams.get("mode") ?? "PAPER";
   if (mode !== "PAPER" && mode !== "SHADOW") {
@@ -6,16 +7,15 @@ export async function GET(request: Request) {
       { status: mode === "LIVE" ? 403 : 400 },
     );
   }
-  const base = process.env.MOONARCH_API_URL || "http://127.0.0.1:8180";
   const options = {
     cache: "no-store" as const,
     signal: AbortSignal.timeout(4500),
   };
   try {
     const [session, feed, sources] = await Promise.all([
-      fetch(new URL("/v1/auto-trade/session?mode=" + mode, base), options),
-      fetch(new URL("/v1/market/sol-usdc", base), options),
-      fetch(new URL("/v1/ingestion/sources", base), options),
+      backendFetch(new URL("/v1/auto-trade/session?mode=" + mode, base()), options),
+      backendFetch(new URL("/v1/market/sol-usdc", base()), options),
+      backendFetch(new URL("/v1/ingestion/sources", base()), options),
     ]);
     if (!session.ok || !feed.ok || !sources.ok)
       throw new Error("Workspace unavailable");
@@ -27,7 +27,8 @@ export async function GET(request: Request) {
       },
       { headers: { "Cache-Control": "no-store" } },
     );
-  } catch {
+  } catch (error) {
+    if (error instanceof Response) return error;
     return Response.json(
       { code: "WORKSPACE_UNAVAILABLE" },
       { status: 503, headers: { "Cache-Control": "no-store" } },

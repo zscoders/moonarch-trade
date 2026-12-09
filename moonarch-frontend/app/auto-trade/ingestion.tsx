@@ -2,6 +2,7 @@
 
 import { Button, Select, Field, Card, CardHeader } from "../ui/components";
 import { decimal, displayUnits } from "../ui/numbers";
+import { Skeleton } from "../ui/skeleton";
 
 import { useEffect, useRef, useState } from "react";
 
@@ -196,7 +197,7 @@ export function Ingestion({
           {page ? "Restart replay" : "Start replay"}
         </Button>
       </div>
-      {loading && <p role="status">Loading recorded events…</p>}
+      {loading && !page && <Skeleton label="Loading recorded events" />}
       {error && (
         <p role="alert">
           Could not read the journal. Retry the replay request.

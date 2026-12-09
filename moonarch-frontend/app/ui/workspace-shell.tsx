@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useId, useRef, useSyncExternalStore, type
 import { menus, menuHref, type Mode, type Menu } from "../navigation";
 import { Button, ButtonLink, Select } from "./components";
 import { Icon } from "./icons";
+import { AccountMenu } from "./account-menu";
 
 const sidebarKey = "moonarch.sidebar.collapsed";
 let unsavedSidebarCollapsed: boolean | undefined;
@@ -202,6 +203,7 @@ export function WorkspaceShell({
               <Icon name="wallet" size={16} />
               <span>Wallet</span>
             </ButtonLink>
+            <AccountMenu />
           </div>
         </header>
         <div className="workspace-content" id="workspace-content" tabIndex={-1}>

@@ -1,4 +1,4 @@
-import { base } from "../paper/backend";
+import { backendFetch, base } from "../backend";
 
 export async function GET(request: Request) {
   const query = new URL(request.url).searchParams;
@@ -9,7 +9,7 @@ export async function GET(request: Request) {
   api.searchParams.set("mode", mode);
   if (query.has("run")) api.searchParams.set("run", query.get("run")!);
   try {
-    const result = await fetch(api, {
+    const result = await backendFetch(api, {
       cache: "no-store",
       signal: AbortSignal.timeout(5000),
     });
@@ -20,7 +20,8 @@ export async function GET(request: Request) {
         "Content-Type": "application/json",
       },
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof Response) return error;
     return Response.json({ code: "RESEARCH_OFFLINE" }, { status: 503 });
   }
 }
