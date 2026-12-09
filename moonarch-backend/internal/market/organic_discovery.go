@@ -30,15 +30,23 @@ func (j Jupiter) Discover(ctx context.Context, cursor Cursor) (Batch, error) {
 	now := time.Now().UTC()
 	listingsDue := now.Unix() >= cursor.ListingsNext
 	rayDue, orcaDue := now.Unix() >= cursor.RaydiumRetry, now.Unix() >= cursor.OrcaRetry
-	trendDue, organicDue := listingsDue && now.Unix() >= cursor.TrendingNext, listingsDue && now.Unix() >= cursor.OrganicNext
-	var organic, trending []Event
-	var offset, trendOffset int
-	var flowErr, trendErr error
+	trendDue, organicDue := now.Unix() >= cursor.TrendingNext, listingsDue && now.Unix() >= cursor.OrganicNext
+	dailyDue := now.Unix() >= cursor.DailyTrendNext
+	var organic, trending, daily []Event
+	var offset, trendOffset, dailyOffset int
+	var flowErr, trendErr, dailyErr error
 	var raydium, orca []Event
 	var rayPage int
 	var orcaNext string
 	var rayErr, orcaErr error
 	var wg sync.WaitGroup
+	launchDue := cursor.Launches == nil || now.Unix() >= cursor.Launches.Next
+	var launches []Event
+	var launchCursor *LaunchCursor
+	var launchErr error
+	if launchDue {
+		wg.Go(func() { launches, launchCursor, launchErr = reader.launchPools(ctx, now, cursor.Launches) })
+	}
 	catalogDue := j.CatalogMintPage != nil && now.Unix() >= cursor.CatalogFlowNext
 	var catalog []Event
 	var after string
@@ -56,7 +64,10 @@ func (j Jupiter) Discover(ctx context.Context, cursor Cursor) (Batch, error) {
 		wg.Go(func() { organic, offset, flowErr = j.organicPools(ctx, now, cursor.OrganicOffset) })
 	}
 	if trendDue {
-		wg.Go(func() { trending, trendOffset, trendErr = j.trendingPools(ctx, now, cursor.TrendingOffset) })
+		wg.Go(func() { trending, trendOffset, trendErr = j.trendingPools(ctx, "5m", cursor.TrendingOffset) })
+	}
+	if dailyDue {
+		wg.Go(func() { daily, dailyOffset, dailyErr = j.trendingPools(ctx, "24h", cursor.DailyTrendOffset) })
 	}
 	b := Batch{Cursor: cursor}
 	var listingErr error
@@ -68,15 +79,28 @@ func (j Jupiter) Discover(ctx context.Context, cursor Cursor) (Batch, error) {
 		}
 	}
 	wg.Wait()
+	if launchDue {
+		b.Events = append(b.Events, launches...)
+		b.Cursor.Launches = launchCursor
+	}
 	if organicDue && flowErr == nil {
 		b.Events = append(b.Events, organic...)
 		b.Cursor.OrganicNext = now.Add(5 * time.Minute).Unix()
 		b.Cursor.OrganicOffset = offset
 	}
-	if trendDue && trendErr == nil {
-		b.Events = append(b.Events, trending...)
-		b.Cursor.TrendingNext = now.Add(2 * time.Minute).Unix()
-		b.Cursor.TrendingOffset = trendOffset
+	if trendDue {
+		b.Cursor.TrendingNext = now.Add(time.Minute).Unix()
+		if trendErr == nil {
+			b.Events = append(b.Events, trending...)
+			b.Cursor.TrendingOffset = trendOffset
+		}
+	}
+	if dailyDue {
+		b.Cursor.DailyTrendNext = now.Add(2 * time.Minute).Unix()
+		if dailyErr == nil {
+			b.Events = append(b.Events, daily...)
+			b.Cursor.DailyTrendOffset = dailyOffset
+		}
 	}
 	if rayDue && rayErr == nil {
 		b.Cursor.RaydiumRetry = 0
@@ -101,7 +125,7 @@ func (j Jupiter) Discover(ctx context.Context, cursor Cursor) (Batch, error) {
 			b.Events = append(b.Events, catalog...)
 		}
 	}
-	combined := errors.Join(listingErr, flowErr, trendErr, rayErr, orcaErr, catalogErr)
+	combined := errors.Join(listingErr, flowErr, trendErr, dailyErr, rayErr, orcaErr, catalogErr, launchErr)
 	if combined == nil && (b.Cursor.OrcaRetry > now.Unix() || b.Cursor.RaydiumRetry > now.Unix()) ||
 		combined != nil && (len(b.Events) > 0 || rayDue && rayErr == nil || orcaDue && orcaErr == nil) {
 		b.Status = "PARTIAL"

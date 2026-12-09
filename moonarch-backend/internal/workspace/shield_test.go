@@ -113,6 +113,95 @@ func TestFreshFlowGetsAnAlternatingScreenWithoutStarvingDiscovery(t *testing.T) 
 	}
 }
 
+func TestLaunchGetsEarlyScreenAndKeepsOtherDiscoveryTurns(t *testing.T) {
+	ctx, open := testSchema(t)
+	db := open()
+	defer db.Close()
+	s := Store{DB: db}
+	now := time.Now().UTC().Truncate(time.Second)
+	var events []market.Event
+	for _, row := range []struct {
+		key, cohort string
+		age         time.Duration
+	}{
+		{"old", "new_pumpswap", time.Hour}, {"queue", "latest_profiles", time.Hour}, {"launch", "new_pumpswap", 7 * time.Minute},
+	} {
+		b, err := json.Marshal(shield.Pair{DexID: "pumpswap", PairCreatedAt: now.Add(-row.age).UnixMilli(), BaseToken: shield.Token{Symbol: row.key}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, market.Event{Kind: "pool.discovered", Key: row.key, Cohort: row.cohort, Payload: b})
+	}
+	cp, err := s.checkpoint(ctx, "discovery")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.commit(ctx, "discovery", cp, now, market.Batch{Events: events}, nil); err != nil {
+		t.Fatal(err)
+	}
+	screen := func(want string, at time.Time) {
+		t.Helper()
+		var got string
+		ok, err := s.screenOne(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
+			got = c.Pair.BaseToken.Symbol
+			return shield.Evidence{DecisionAt: at}
+		}))
+		if err != nil || !ok || got != want {
+			t.Fatalf("got %q, want %q: %v", got, want, err)
+		}
+	}
+	screen("launch", now.Add(-3*time.Minute))
+	screen("old", now)
+	if _, err := db.ExecContext(ctx, "SELECT setval(pg_get_serial_sequence('token_security_snapshots','id'),8,false)"); err != nil {
+		t.Fatal(err)
+	}
+	screen("queue", now)
+	screen("launch", now)
+}
+
+func TestDailyMomentumRescreensOnlyAfterBothSourcesAdvance(t *testing.T) {
+	ctx, open := testSchema(t)
+	db := open()
+	defer db.Close()
+	s := Store{DB: db}
+	now := time.Now().UTC()
+	event := market.Event{Key: "pool", Kind: "pool.discovered", Cohort: "jupiter_trending_24h",
+		Payload:  json.RawMessage(`{"dexId":"pumpswap","pairAddress":"pool"}`),
+		Trending: &market.TrendingAdmission{StatsAt: now.Add(-3 * time.Minute), PairAt: now.Add(-3 * time.Minute)}}
+	write := func(at time.Time) {
+		t.Helper()
+		cp, err := s.checkpoint(ctx, "discovery")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.commit(ctx, "discovery", cp, at, market.Batch{Events: []market.Event{event}}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(now.Add(-3 * time.Minute))
+	// Leave the next turn reserved for momentum, with a two-minute-old screen.
+	if _, err := db.ExecContext(ctx, "SELECT setval(pg_get_serial_sequence('token_security_snapshots','id'),8,false)"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(want bool, at time.Time) {
+		t.Helper()
+		got, err := s.screenOne(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
+			return shield.Evidence{DecisionAt: at}
+		}))
+		if err != nil || got != want {
+			t.Fatalf("screened %v, want %v: %v", got, want, err)
+		}
+	}
+	check(true, now.Add(-2*time.Minute))
+	event.Trending.StatsAt = now
+	write(now)
+	check(false, now)
+	event.Trending.PairAt = now
+	write(now)
+	check(true, now)
+	check(false, now)
+}
+
 func TestShieldReplayCheckpoint(t *testing.T) {
 	ctx, open := testSchema(t)
 	db := open()

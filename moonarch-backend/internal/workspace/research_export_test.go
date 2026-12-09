@@ -24,6 +24,7 @@ func TestFrozenResearchReplay(t *testing.T) {
 		ID                      int64
 		Verified, EntryGate, S1 bool
 		Quantity                string
+		Features                map[string]float64
 	}
 	raw := bytes.Split(bytes.TrimSpace(first.Bytes()), []byte("\n"))
 	if err := json.Unmarshal(raw[len(raw)-1], &newest); err != nil {
@@ -68,6 +69,10 @@ func TestFrozenResearchReplay(t *testing.T) {
 	}
 	decodeDiscovery(&c, rawDiscovery)
 	evidence.ReverseAtMinimum = true
+	evidence.Pair.PriceChange["h24"] = 120
+	type counts = struct{ Buys, Sells *int64 }
+	shortBuys, shortSells, hourBuys, hourSells := int64(9), int64(1), int64(40), int64(10)
+	evidence.Pair.Txns = map[string]counts{"m5": {&shortBuys, &shortSells}, "h1": {&hourBuys, &hourSells}}
 	evidence.Quotes[1].Order.InAmount = evidence.Quotes[0].Order.OtherAmountThreshold
 	if err = s.saveScreen(ctx, c, evidence, last); err != nil {
 		t.Fatal(err)
@@ -82,6 +87,9 @@ func TestFrozenResearchReplay(t *testing.T) {
 	}
 	if !newest.S1 || !newest.EntryGate || !newest.Verified || newest.Quantity != "9990" {
 		t.Fatalf("qualified conservative fill did not replay: %+v", newest)
+	}
+	if newest.Features["momentum_h24"] != 120 || newest.Features["txnShare5mOf1h"] != .2 {
+		t.Fatalf("missing momentum context: %+v", newest.Features)
 	}
 }
 

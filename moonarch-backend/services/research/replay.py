@@ -15,6 +15,7 @@ FEATURES = (
     "top10ObservedPct", "creatorObservedPct", "clusterHhiObserved",
     "controlClusters", "holderCoveragePct", "liquidityChangePct",
 )
+MOMENTUM_CONTEXT = ("momentum_h24", "txnShare5mOf1h")
 
 
 def seconds(value):

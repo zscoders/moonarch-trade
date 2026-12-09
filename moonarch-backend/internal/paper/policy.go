@@ -101,7 +101,7 @@ func Assess(r shield.Report, e shield.Evidence, smart bool, now time.Time) Decis
 		d.Reason = "SCREEN_STALE"
 		return d
 	}
-	if !InMarketCapRange(e.Pair.MarketCap) || (!shield.UsesCapBands(r.RuleVersion) && *e.Pair.MarketCap < 200_000) || e.Pair.PairCreatedAt <= 0 || now.Sub(time.UnixMilli(e.Pair.PairCreatedAt)) < MinPoolAge || e.Stats.OrganicScore == nil || *e.Stats.OrganicScore < 60 || f["controlClusters"] < 300 {
+	if !InMarketCapRange(e.Pair.MarketCap) || (!shield.UsesCapBands(r.RuleVersion) && *e.Pair.MarketCap < 200_000) || e.Pair.PairCreatedAt <= 0 || EarlyPool(e) || e.Stats.OrganicScore == nil || *e.Stats.OrganicScore < 60 || f["controlClusters"] < 300 {
 		d.Reason = "ENTRY_PROFILE_INCOMPLETE_OR_OUTSIDE_LIMITS"
 		return d
 	}
@@ -181,13 +181,42 @@ func entryQuotes(b, s shield.Quote, mint string, cost int64, now time.Time, impa
 // SamplePolicy measures executable outcomes separately from model-directed buys.
 const SamplePolicy = "AR-Sample/1"
 
+// EarlyPool measures age when DEX observed the pair, including on a fill retry.
+func EarlyPool(e shield.Evidence) bool {
+	return e.Pair.PairCreatedAt > 0 && e.PairAt.Sub(time.UnixMilli(e.Pair.PairCreatedAt)) < MinPoolAge
+}
+
+func momentumCoversCost(changePct, quotedCostBps float64, cost int64) bool {
+	return 100*changePct > math.Max(0, quotedCostBps)+float64(2*Fee)*10_000/float64(cost)
+}
+
+// Recheck the five-minute signal against the fresh reverse minimum at the
+// account's actual order size, which can differ from the one-USDC screen.
+func MomentumEntryQuotes(b, s shield.Quote, mint string, cost int64, now time.Time, changePct float64) (string, bool) {
+	qty, ok := SizedEntryQuotes(b, s, mint, cost, now)
+	if !ok {
+		return "", false
+	}
+	cash, _ := strconv.ParseInt(s.Order.OtherAmountThreshold, 10, 64) // validated by SizedEntryQuotes
+	costBps := float64(cost-cash) * 10_000 / float64(cost)
+	return qty, momentumCoversCost(changePct, costBps, cost)
+}
+
 func SampleReady(r shield.Report, e shield.Evidence, now time.Time) bool {
 	if !shield.SimulationScreen(r) || !InMarketCapRange(e.Pair.MarketCap) || e.Issues["dex"] != "" ||
 		!Fresh(e.DecisionAt, now, 90*time.Second) || !Fresh(e.PairAt, now, 90*time.Second) ||
-		!Fresh(e.ChainAt, now, 90*time.Second) || e.Pair.PairCreatedAt <= 0 || now.Sub(time.UnixMilli(e.Pair.PairCreatedAt)) < MinPoolAge {
+		!Fresh(e.ChainAt, now, 90*time.Second) || e.Pair.PairCreatedAt <= 0 {
 		return false
 	}
 	flow := e.Pair.Txns["m5"]
+	if EarlyPool(e) {
+		age := e.PairAt.Sub(time.UnixMilli(e.Pair.PairCreatedAt))
+		return age >= 5*time.Minute && e.Pair.ChainID == "solana" && r.DEX == "pumpswap" && e.Pair.DexID == r.DEX &&
+			e.Pair.PairAddress == r.Pool && e.Pair.BaseToken.Address == r.Mint &&
+			flow.Buys != nil && flow.Sells != nil && *flow.Sells > 0 && *flow.Buys > *flow.Sells &&
+			r.Features["maxImpactBps"] <= shield.MaxEntryImpactBps &&
+			momentumCoversCost(e.Pair.PriceChange["m5"], r.Features["roundTripCostBps"], Notional)
+	}
 	return flow.Buys != nil && flow.Sells != nil && *flow.Buys > 0 && *flow.Sells >= 0
 }
 
@@ -201,6 +230,10 @@ func SampleSignal(e shield.Evidence) string {
 func SampleProbe(r shield.Report, e shield.Evidence) bool {
 	if !SampleReady(r, e, e.DecisionAt) || len(e.Quotes) != 2 || e.Quotes[1].Parent != e.Quotes[0].Order.RequestID {
 		return false
+	}
+	if EarlyPool(e) {
+		_, ok := MomentumEntryQuotes(e.Quotes[0], e.Quotes[1], r.Mint, Notional, e.DecisionAt, e.Pair.PriceChange["m5"])
+		return ok
 	}
 	_, ok := SimulationQuotes(e.Quotes[0], e.Quotes[1], r.Mint, Notional, e.DecisionAt)
 	return ok

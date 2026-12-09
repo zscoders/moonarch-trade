@@ -1,8 +1,10 @@
 import copy
 import os
 import unittest
+from threading import Event
+from unittest.mock import MagicMock, patch
 from experiment import evaluate, entry_coverage, model_decisions
-from models import available, fit, predictions
+from models import available, entry_reference, fit, predictions
 from replay import dataset, simulate, stamp
 
 
@@ -131,8 +133,119 @@ class ReplayTests(unittest.TestCase):
         test[0]["verified"] = False
         self.assertEqual(predictions(model, test[:1])[0]["action"], "BLOCK")
 
+    def test_early_momentum_needs_resolved_profitable_prior_launches(self):
+        rows = dataset([screen(i, 20_000 + 250*i) for i in range(96)])
+        for r in rows:
+            r["earlyPool"] = True
+            r["features"].update(maxImpactBps=40, roundTripCostBps=50)
+        train, cal, test = rows[:60], rows[60:80], rows[80:]
+        def fitted():
+            return fit(train, cal, cal[0]["start"], test[0]["start"])
+        for r in cal:
+            if r["net"] < 0:
+                r["net"] = -1000
+        model = fitted()
+        self.assertTrue(model["earlyPoolValidated"])
+        self.assertIn("EARLY_MOMENTUM", {p["reason"] for p in predictions(model, test)})
+        del model["earlyPoolValidated"]
+        self.assertEqual({p["reason"] for p in predictions(model, test)}, {"EARLY_POOL_SUPPORT"})
+        cal[1]["net"] = None
+        self.assertFalse(fitted().get("earlyPoolValidated"))
+        for r in cal:
+            r["net"] = -1000
+        self.assertFalse(fitted().get("earlyPoolValidated"))
+
+    def test_entry_reference_uses_one_executable_screen_per_mint(self):
+        rows = [screen(i, 1000 + 250*i) for i in range(8)]
+        rows[3]["entryGate"] = False
+        rows[4]["shield"] = "BLOCK"
+        rows[6]["earlyPool"] = True
+        rows[7]["signal"] = ""
+        scores = [100, 2, 3, 100, 100, 1, 100, 100]
+        self.assertEqual(entry_reference(rows, scores), {"mints": 3, "medianScore": 2})
+        rows[2]["verified"] = False
+        self.assertIsNone(entry_reference(rows, scores))
+
+    def test_cost_confirmed_reference_is_opt_in_and_requires_momentum(self):
+        rows = dataset([screen(i, 20_000 + 250*i) for i in range(96)])
+        for r in rows:
+            r["features"].update(roundTripCostBps=80, momentum_h1=5)
+        model = fit(rows[:60], rows[60:80], rows[60]["start"], rows[80]["start"])
+        # Isolate the relative trial from the strict BUY head.
+        model["coverage"] = {}
+        trial = model["paperTrial"]
+        self.assertEqual(trial["entryReference"]["mints"], 5)
+        trial["medianScore"] = 1
+        trial["entryReference"]["medianScore"] = -1
+        r = copy.deepcopy(rows[80])
+        r["features"]["momentum_m5"] = 2
+        self.assertEqual(predictions(model, [r])[0]["action"], "WAIT")
+        model["useEntryReferenceTrial"] = True
+        self.assertEqual(predictions(model, [r])[0]["reason"], "PAPER_MOMENTUM_TRIAL")
+        r["features"]["momentum_m5"] = 1
+        self.assertEqual(predictions(model, [r])[0]["action"], "WAIT")
+        r["features"]["momentum_m5"] = 2
+        r["earlyPool"] = True
+        self.assertEqual(predictions(model, [r])[0]["reason"], "EARLY_POOL_SUPPORT")
+
+    def test_trial_selects_daily_context_on_mature_prior_probes(self):
+        rows = dataset([screen(i, 20_000 + i*250) for i in range(96)])
+        for i, r in enumerate(rows):
+            r["features"] = dict(maxImpactBps=40, roundTripCostBps=80, momentum_h24=i%2,
+                                 txnShare5mOf1h=.2, momentum_m5=i%3)
+            r["net"] = 40_000 if i%2 else -20_000
+        train, cal = rows[:60], rows[60:80]
+        at = rows[80]["start"]
+        cal[-1]["end"] = at
+        trial = fit(train, cal, cal[0]["start"], at)["paperTrial"]
+        validation = trial["momentumValidation"]
+        self.assertEqual(validation["resolved"], 19)
+        self.assertLess(validation["momentumMAE"], validation["baselineMAE"])
+        self.assertIn("momentum_h24", trial["features"])
+        cal[-1]["net"] = -999_999
+        self.assertEqual(fit(train, cal, cal[0]["start"], at)["paperTrial"], trial)
+        for r in cal:
+            r["net"] = -20_000 if r["features"]["momentum_h24"] else 40_000
+        fallback = fit(train, cal, cal[0]["start"], at).get("paperTrial", {})
+        self.assertNotIn("momentum_h24", fallback.get("features", []))
+
 
 class PaperInferenceTests(unittest.TestCase):
+    def test_archived_model_uses_its_original_feature_order(self):
+        row = screen(1, 1500)
+        row["features"].update(momentum_h24=150, txnShare5mOf1h=.4)
+        model = dict(features=["momentum_m5", "netVolumeFlow1h"],
+                     heads={"alpha": {"state": "UNCALIBRATED", "model": "fixture"}, "risk": {"state": "INSUFFICIENT"}})
+        with patch("models.raw_prob", return_value=[.5]) as predict:
+            predictions(model, [row])
+        self.assertEqual(predict.call_args.args[2].tolist(), [[1, -.2]])
+
+    def test_watch_scores_new_screens_while_training(self):
+        from run import watch
+        connected = MagicMock()
+        db = connected.__enter__.return_value
+        db.execute.return_value.fetchone.side_effect = [(1, "prior"), (1, "prior"), (2, "prior"), (2, "new")]
+        fitting, finish = Event(), Event()
+        scored = []
+
+        def train(_):
+            fitting.set()
+            finish.wait(timeout=5)
+
+        def score(_):
+            self.assertTrue(fitting.wait(timeout=2))
+            scored.append(True)
+            if len(scored) == 3:
+                finish.set()
+                raise InterruptedError
+
+        with patch.dict(os.environ, DATABASE_URL="test"), patch("run.psycopg.connect", return_value=connected), \
+                patch("run.train_once", side_effect=train) as fit_job, patch("run.infer", side_effect=score), \
+                patch("run.time.sleep"), self.assertRaises(InterruptedError):
+            watch(None)
+        fit_job.assert_called_once()
+        self.assertEqual(db.execute.call_count, 4)
+
     @unittest.skipUnless(os.getenv("DATABASE_URL") or os.getenv("MOONARCH_TEST_DATABASE_URL"), "requires PostgreSQL")
     def test_model_rollover_scores_both_artifacts_once(self):
         import psycopg
@@ -151,6 +264,7 @@ class PaperInferenceTests(unittest.TestCase):
             found = db.execute("""SELECT screen_id,run_id,prediction->>'action'
                                   FROM research_predictions ORDER BY screen_id,run_id""").fetchall()
             self.assertEqual(found, [(101,"new","BLOCK"), (101,"prior","BLOCK"), (102,"new","BLOCK")])
+            self.assertTrue(db.execute("SELECT bool_and((prediction->>'recordedAt')::timestamptz IS NOT NULL) FROM research_predictions").fetchone()[0])
 
 
 if __name__ == "__main__":

@@ -5,12 +5,13 @@ import json
 import os
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import psycopg
 from psycopg.types.json import Jsonb
 from experiment import evaluate
 from models import PEER_WINDOW, predictions
-from replay import FEATURES, seconds
+from replay import FEATURES, MOMENTUM_CONTEXT, seconds
 
 ROOT = Path(__file__).resolve().parent
 
@@ -38,12 +39,13 @@ def train(db, args):
     header,rows = export(["-screens",str(args.screens),"-quotes",str(args.quotes)])
     history = []
     if len(rows) == 4096 and min(r["id"] for r in rows) > 1:
-        if args.command == "watch":
-            infer(db)
         through = min(r["id"] for r in rows) - 1
         _,history = export(["-screens",str(through),"-quotes",str(header["quoteThrough"])])
     manifest = dict(**header, datasetHash=digest(encode(rows)), codeHash=code_hash(),features=list(FEATURES),
+                    trialMomentumContext=list(MOMENTUM_CONTEXT),
                     policy="AR-S2/micro-candidate-1",embargoSeconds=15,horizonSeconds=180)
+    if args.entry_reference_trial:
+        manifest["entryReferenceTrial"] = True
     if history:
         manifest["riskHistory"] = dict(first=min(r["id"] for r in history), through=through,
                                        screens=len(history), datasetHash=digest(encode(history)))
@@ -51,7 +53,7 @@ def train(db, args):
     if args.command != "verify" and db.execute("SELECT 1 FROM research_runs WHERE id=%s",(run_id,)).fetchone():
         print(json.dumps({"runId":run_id,"cached":True}), flush=True)
         return run_id
-    report,model = evaluate(rows, history)
+    report,model = evaluate(rows, history, entry_reference_trial=args.entry_reference_trial)
     report.update(runId=run_id,manifest=manifest)
     if args.command == "verify":
         stored = db.execute("SELECT report,artifact FROM research_runs WHERE id=%s", (run_id,)).fetchone()
@@ -79,7 +81,7 @@ def score_run(db, run_id, artifact, rows, target_ids):
         else:
             prediction = {"action": "BLOCK", "reason": "AR_SHIELD_BLOCK"}
         db.execute("""INSERT INTO research_predictions(run_id,screen_id,prediction)
-                    VALUES(%s,%s,%s) ON CONFLICT DO NOTHING""",
+                    VALUES(%s,%s,%s || jsonb_build_object('recordedAt',clock_timestamp())) ON CONFLICT DO NOTHING""",
                    (run_id,r["id"],Jsonb(dict(**prediction,at=r["at"],symbol=r["symbol"],mint=r["mint"]))))
 
 
@@ -111,30 +113,64 @@ def infer(db):
     infer_rows(db, rows)
 
 
+def train_once(args):
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db:
+        return train(db, args)
+
+
+def watch(args):
+    # A fit exports thousands of screens. Keep inference on a separate
+    # connection so a fresh entry never has to wait for that export or fit.
+    next_fit = 0
+    fitting = None
+    last_scored = None
+    with ThreadPoolExecutor(max_workers=1) as trainer:
+        while True:
+            try:
+                with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db:
+                    while True:
+                        if fitting is not None and fitting.done():
+                            try:
+                                fitting.result()
+                            except (psycopg.Error, subprocess.SubprocessError) as error:
+                                print("Training retry:", type(error).__name__, flush=True)
+                                next_fit = time.monotonic() + 30
+                            else:
+                                next_fit = time.monotonic() + 900
+                            fitting = None
+                        if fitting is None and time.monotonic() >= next_fit:
+                            fitting = trainer.submit(train_once, args)
+                        watermark = db.execute("""SELECT (SELECT max(id) FROM token_security_snapshots),
+                            (SELECT id FROM research_runs ORDER BY screen_through DESC,quote_through DESC,
+                             created_at DESC,id DESC LIMIT 1)""").fetchone()
+                        if watermark != last_scored:
+                            infer(db)
+                            last_scored = watermark
+                        time.sleep(2)
+            except (psycopg.Error, subprocess.SubprocessError) as error:
+                print("Research retry:", type(error).__name__, flush=True)
+                time.sleep(2)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("command",choices=["train","infer","watch","verify"],default="train",nargs="?")
     parser.add_argument("--screens",type=int,default=-1)
     parser.add_argument("--quotes",type=int,default=-1)
+    parser.add_argument("--entry-reference-trial", action="store_true",
+                        help="fit the optional paper momentum trial against previously eligible mints")
     args = parser.parse_args()
+    if args.command == "infer" and args.entry_reference_trial:
+        parser.error("inference uses the trial setting stored in each fitted artifact")
     if args.command == "verify" and min(args.screens,args.quotes) < 0:
         parser.error("verify requires both frozen watermarks")
-    next_fit = 0
-    while True:
-        try:
-            with psycopg.connect(os.environ["DATABASE_URL"],autocommit=True) as db:
-                if args.command!="infer" and time.monotonic()>=next_fit:
-                    train(db,args)
-                    next_fit = time.monotonic()+900
-                if args.command != "verify":
-                    infer(db)
-        except (psycopg.Error,subprocess.SubprocessError) as error:
-            if args.command!="watch":
-                raise
-            print("Research retry:",type(error).__name__,flush=True)
-        if args.command!="watch":
-            return
-        time.sleep(30)
+    if args.command == "watch":
+        return watch(args)
+    with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db:
+        if args.command != "infer":
+            train(db, args)
+        if args.command != "verify":
+            infer(db)
 
 
 if __name__=="__main__":

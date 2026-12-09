@@ -69,7 +69,7 @@ def entry_coverage(rows, cutoff):
     return len(eligible), complete
 
 
-def evaluate(records, risk_history=()):
+def evaluate(records, risk_history=(), *, entry_reference_trial=False):
     rows = dataset(records)
     history = dataset(risk_history)
     observed = [seconds(p["at"]) for r in rows for p in r["path"]]
@@ -104,6 +104,8 @@ def evaluate(records, risk_history=()):
                 if r["risk_end"] is not None and r["risk_end"] >= right:
                     r.update(risk=None, risk_end=None)
         model = fit(train,cal,cal_start,left,history)
+        if entry_reference_trial:
+            model["useEntryReferenceTrial"] = True
         prior = [r for r in rows if r["start"] < left]
         pred = predictions(model, test, context=prior[-PEER_WINDOW:])
         scores = diagnostics(test,pred,model)

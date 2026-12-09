@@ -12,18 +12,19 @@ import (
 )
 
 type TrendingAdmission struct {
-	Rank        int       `json:"trendingRank"`
-	StatsAt     time.Time `json:"statsAt"`
-	PairAt      time.Time `json:"pairAt"`
-	MarketCap   float64   `json:"jupiterMarketCapUsd"`
-	PriceChange float64   `json:"jupiterChange5mPct"`
-	Buys        int64     `json:"jupiterBuys5m"`
-	Sells       int64     `json:"jupiterSells5m"`
+	Rank         int       `json:"trendingRank"`
+	StatsAt      time.Time `json:"statsAt"`
+	PairAt       time.Time `json:"pairAt"`
+	MarketCap    float64   `json:"jupiterMarketCapUsd"`
+	PriceChange  float64   `json:"jupiterChange5mPct"`
+	Buys         int64     `json:"jupiterBuys5m"`
+	Sells        int64     `json:"jupiterSells5m"`
+	DexChange24h *float64  `json:"dexChange24hPct,omitempty"`
 }
 
 // Admit observed momentum to the screening queue before applying entry gates.
-func (j Jupiter) trendingPools(ctx context.Context, now time.Time, offset int) ([]Event, int, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.jup.ag/tokens/v2/toptrending/5m?limit=100", nil)
+func (j Jupiter) trendingPools(ctx context.Context, interval string, offset int) ([]Event, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.jup.ag/tokens/v2/toptrending/"+interval+"?limit=100", nil)
 	if err != nil {
 		return nil, offset, err
 	}
@@ -42,6 +43,7 @@ func (j Jupiter) trendingPools(ctx context.Context, now time.Time, offset int) (
 	if err = fetch(j.Client, req, &tokens); err != nil {
 		return nil, offset, err
 	}
+	listedAt := time.Now().UTC()
 	admissions := map[string]*TrendingAdmission{}
 	mints := make([]string, 0, 30)
 	tokens = tokens[:min(100, len(tokens))]
@@ -52,8 +54,8 @@ func (j Jupiter) trendingPools(ctx context.Context, now time.Time, offset int) (
 		i := (step + offset) % len(tokens)
 		t := tokens[i]
 		s := t.Stats5m
-		if !shield.ValidKey(t.ID) || t.ID == usdc || t.ID == sol || admissions[t.ID] != nil || t.Mcap == nil ||
-			*t.Mcap < 100000 || *t.Mcap > 50000000 || !paper.Fresh(t.UpdatedAt, now, 5*time.Minute) ||
+		if !shield.ValidKey(t.ID) || t.ID == usdc || t.ID == sol || admissions[t.ID] != nil || !shield.InTargetCapRange(t.Mcap) ||
+			!paper.Fresh(t.UpdatedAt, listedAt, 5*time.Minute) ||
 			s.PriceChange == nil || *s.PriceChange <= 0 || s.NumSells == nil || *s.NumSells < 0 || s.NumBuys == nil || *s.NumBuys <= *s.NumSells {
 			continue
 		}
@@ -93,13 +95,22 @@ func (j Jupiter) trendingPools(ctx context.Context, now time.Time, offset int) (
 	for _, raw := range pairs {
 		var p shield.Pair
 		if json.Unmarshal(raw, &p) != nil || p.ChainID != "solana" || p.DexID == "" || !shield.ValidKey(p.PairAddress) || !shield.ValidKey(p.QuoteToken.Address) ||
-			p.BaseToken.Address == p.QuoteToken.Address || p.MarketCap == nil || *p.MarketCap < 100000 || *p.MarketCap > 50000000 ||
+			p.BaseToken.Address == p.QuoteToken.Address || !shield.InTargetCapRange(p.MarketCap) ||
 			p.Liquidity.USD == nil || *p.Liquidity.USD <= 0 {
 			continue
 		}
 		mint := p.BaseToken.Address
 		a := admissions[mint]
 		supported := (p.DexID == "pumpswap" || p.DexID == "orca") && *p.Liquidity.USD >= shield.LiquidityFloor(shield.Version, p.MarketCap)
+		// The daily list can stay elevated through a reversal. Queue only
+		// supported pools where DEX still observes buying and a rising price.
+		change24h := p.PriceChange["h24"]
+		if interval == "24h" {
+			flow := p.Txns["m5"]
+			if !supported || change24h <= 0 || p.PriceChange["m5"] <= 0 || flow.Buys == nil || flow.Sells == nil || *flow.Sells < 0 || *flow.Buys <= *flow.Sells {
+				continue
+			}
+		}
 		if a == nil || (supportedDepth[mint] && !supported) {
 			continue
 		}
@@ -107,7 +118,10 @@ func (j Jupiter) trendingPools(ctx context.Context, now time.Time, offset int) (
 			continue
 		}
 		a.PairAt = at
-		best[mint] = Event{Key: p.PairAddress, Kind: "pool.discovered", Cohort: "jupiter_trending_5m", Trending: a, Payload: raw}
+		if interval == "24h" {
+			a.DexChange24h = &change24h
+		}
+		best[mint] = Event{Key: p.PairAddress, Kind: "pool.discovered", Cohort: "jupiter_trending_" + interval, Trending: a, Payload: raw}
 		depth[mint] = *p.Liquidity.USD
 		supportedDepth[mint] = supported
 	}

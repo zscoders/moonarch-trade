@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"moonarch-backend/internal/paper"
@@ -25,7 +26,7 @@ func (q *switchDuringQuote) PaperQuote(ctx context.Context, in, out, amount stri
 }
 
 func TestPaperStrategySwitchAndModelDecisions(t *testing.T) {
-	for _, buyReason := range []string{"QUALIFIED", "PAPER_MODEL_TRIAL"} {
+	for _, buyReason := range []string{"QUALIFIED", "PAPER_MODEL_TRIAL", "EARLY_MOMENTUM", "PAPER_MOMENTUM_TRIAL"} {
 		for _, mode := range []string{"PAPER", "SHADOW"} {
 			t.Run(mode+"/"+buyReason, func(t *testing.T) { checkModelDecision(t, buyReason, mode) })
 		}
@@ -163,17 +164,56 @@ func checkModelDecision(t *testing.T, buyReason, mode string) {
 		}
 		ev = originalEvidence
 	}
+	if buyReason == "EARLY_MOMENTUM" {
+		ev.Pair.PairCreatedAt = ev.PairAt.Add(-7 * time.Minute).UnixMilli()
+		buys, sells := int64(4), int64(2)
+		ev.Pair.Txns = map[string]struct{ Buys, Sells *int64 }{"m5": {Buys: &buys, Sells: &sells}}
+		ev.Pair.PriceChange["m5"] = 7.3
+		nextScreen()
+		predict("in_sample", "BUY", "PAPER_MODEL_TRIAL")
+		check(engine.entry(ctx, CycleQuote{}))
+		check(s.DB.QueryRowContext(ctx, "SELECT action,reason FROM paper_decisions WHERE screen_id=$1 AND session_id=$2", id, session.ID).Scan(&action, &reason))
+		if action != "WAIT" || reason != "EARLY_POOL_SUPPORT" {
+			t.Fatalf("old model authorized a launch: %s / %s", action, reason)
+		}
+	}
+	if buyReason == "PAPER_MOMENTUM_TRIAL" {
+		ev.Trace = nil
+		buys, sells := int64(4), int64(2)
+		ev.Pair.Txns = map[string]struct{ Buys, Sells *int64 }{"m5": {Buys: &buys, Sells: &sells}}
+		ev.Pair.PriceChange["m5"] = 3
+		nextScreen()
+		predict("in_sample", "BUY", buyReason)
+		check(engine.entry(ctx, CycleQuote{}))
+		check(s.DB.QueryRowContext(ctx, "SELECT reason FROM paper_decisions WHERE screen_id=$1 AND session_id=$2", id, session.ID).Scan(&reason))
+		if reason != "RISK_OR_EDGE" {
+			t.Fatal("accepted missing hourly confirmation", reason)
+		}
+		ev.Pair.PriceChange["h1"] = 1
+	}
 	nextScreen()
 	// The in-sample test run is eligible for this later screen. Only its
 	// prediction for this exact screen can authorize an entry.
 	predict("in_sample", "BUY", buyReason)
-	check(engine.entry(ctx, CycleQuote{sellMinimum: "4998000"}))
+	if buyReason == "PAPER_MOMENTUM_TRIAL" {
+		// A newer WAIT on another pool must not consume the tick for a fresh BUY.
+		_, err := s.DB.ExecContext(ctx, `WITH other AS (
+ INSERT INTO market_events(source,event_key,kind,observed_at,payload)
+ VALUES('discovery','other','pool.discovered',$2,'{}') RETURNING sequence),
+ newer AS (INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,report,evidence,sample_eligible)
+ SELECT other.sequence,0,s.mint,s.rule_version,s.observed_at,s.report,s.evidence,true
+ FROM other,token_security_snapshots s WHERE s.id=$1 RETURNING id,mint)
+ INSERT INTO research_predictions(run_id,screen_id,prediction)
+ SELECT 'in_sample',id,jsonb_build_object('mint',mint,'action','WAIT','reason','RISK_OR_EDGE') FROM newer`, id, ev.DecisionAt)
+		check(err)
+	}
 	check(engine.entry(ctx, CycleQuote{sellMinimum: "4998000"}))
 	var score int
 	check(s.DB.QueryRowContext(ctx, "SELECT action,policy,research_run,score,reason FROM paper_decisions WHERE screen_id=$1", id).Scan(&action, &policy, &model, &score, &reason))
 	if action != "BUY" || policy != paper.CandidatePolicy || model != "in_sample" || score >= 85 || reason != buyReason {
 		t.Fatalf("distinct model entry: %s %s %s %d", action, policy, model, score)
 	}
+	check(engine.entry(ctx, CycleQuote{sellMinimum: "4998000"}))
 	check(engine.exitTick(ctx, CycleQuote{}))
 	p, err = s.Portfolio(ctx, session.ID)
 	check(err)
@@ -193,6 +233,11 @@ func checkModelDecision(t *testing.T, buyReason, mode string) {
 	}
 	check(s.Command(ctx, command("set-strategy", paper.Policy)))
 	check(engine.exitTick(ctx, CycleQuote{sellMinimum: "7552509"}))
+	if buyReason == "EARLY_MOMENTUM" || buyReason == "PAPER_MOMENTUM_TRIAL" {
+		// Advance the simulation position's five-second quote schedule.
+		_, err := s.DB.ExecContext(ctx, "UPDATE paper_positions SET next_check=now() WHERE session_id=$1 AND state='OPEN' AND simulation_screen", session.ID)
+		check(err)
+	}
 	check(engine.exitTick(ctx, CycleQuote{sellMinimum: "7552510"}))
 	check(engine.exitTick(ctx, CycleQuote{}))
 	check(engine.AuditPaper(ctx, false))

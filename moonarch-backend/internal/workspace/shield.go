@@ -62,37 +62,50 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
  s.observed_at DESC,s.id DESC LIMIT 1`
 	const screenCost = paper.Notional + paper.Fee
 	const stopProceeds = screenCost + paper.Fee - (screenCost+49)/50
-	err := s.DB.QueryRowContext(ctx, `SELECT e.sequence,e.observed_at,e.payload,coalesce(p.id,0),p.observed_at,coalesce((p.evidence#>>'{chain,slot}')::bigint,0),
+	err := s.DB.QueryRowContext(ctx, `WITH turn AS MATERIALIZED (SELECT coalesce(max(id),0)%8 AS slot FROM token_security_snapshots)
+ SELECT e.sequence,e.observed_at,e.payload,coalesce(p.id,0),p.observed_at,coalesce((p.evidence#>>'{chain,slot}')::bigint,0),
  coalesce(p.evidence#>>array['chain','values',e.payload#>>'{baseToken,address}','data','parsed','info','supply'],'')
- FROM market_events e LEFT JOIN research_rescreen_requests req ON req.discovery=e.sequence
+ FROM market_events e CROSS JOIN turn LEFT JOIN research_rescreen_requests req ON req.discovery=e.sequence
+ LEFT JOIN discovery_cohorts launch ON launch.discovery=e.sequence AND launch.cohort='new_pumpswap'
+   AND launch.first_seen_at>=now()-interval '30 minutes'
+   AND (launch.admission->>'pairCreatedAt')::bigint BETWEEN extract(epoch FROM now()-interval '30 minutes')*1000 AND extract(epoch FROM now())*1000
  LEFT JOIN LATERAL (
-    SELECT max(last_flow_observation) AS last_flow_observation FROM discovery_cohorts
-    WHERE discovery=e.sequence AND cohort IN ('organic_flow','jupiter_trending_5m')
+    SELECT max(last_flow_observation) AS last_flow_observation,
+           max(last_flow_observation) FILTER (WHERE cohort IN ('jupiter_trending_5m','jupiter_trending_24h')) AS last_trend
+    FROM discovery_cohorts
+    WHERE discovery=e.sequence AND cohort IN ('organic_flow','jupiter_trending_5m','jupiter_trending_24h')
  ) flow ON true
  LEFT JOIN LATERAL (SELECT id,observed_at,evidence,rule_version,report,sample_eligible FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5,$6) ORDER BY id DESC LIMIT 1) p ON true
  WHERE e.kind='pool.discovered' AND e.source='discovery' AND (p.id IS NULL OR p.rule_version<>$1 OR p.id<=req.after_screen OR p.observed_at<now()-interval '5 minutes'
+ OR (turn.slot=0 AND launch.discovery IS NOT NULL AND p.observed_at<now()-interval '2 minutes')
+ OR (turn.slot IN (0,2) AND e.payload->>'dexId' IN ('pumpswap','orca')
+     AND p.observed_at<now()-interval '60 seconds' AND flow.last_trend>p.observed_at
+     AND flow.last_trend BETWEEN now()-interval '5 minutes' AND now())
  OR (p.observed_at<now()-interval '60 seconds' AND EXISTS(SELECT 1 FROM paper_positions pos
      WHERE pos.discovery=e.sequence AND pos.state='OPEN' AND pos.exit_profile=$10)))
  ORDER BY EXISTS(SELECT 1 FROM paper_positions pos WHERE pos.discovery=e.sequence AND pos.state<>'CLOSED') DESC,
  (req.discovery IS NOT NULL AND coalesce(p.id,0)<=req.after_screen) DESC,
  (p.id=(`+volatileScreen+`)) IS TRUE DESC,
- (coalesce((SELECT max(id) FROM token_security_snapshots),0)%8=6 AND
+ (turn.slot=0 AND launch.discovery IS NOT NULL) DESC,
+ (turn.slot=6 AND
     (p.sample_eligible OR (p.report->'gates' @> '[{"code":"LP_BURNED"}]' AND
      p.report->'gates' @> '[{"code":"MINT_CHECKED"}]' AND p.report->'gates' @> '[{"code":"DEPTH_CHECKED"}]'
      AND (p.report#>>'{features,maxImpactBps}')::numeric<=100
      AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(p.report->'gates') g
        WHERE g->>'status'='RISK' AND g->>'code' NOT IN ('LOW_ORGANIC_BUYS','PRICE_IMPACT'))))) IS TRUE DESC,
  (CASE WHEN jsonb_typeof(e.payload->'marketCap')='number' THEN
-  CASE coalesce((SELECT max(id) FROM token_security_snapshots),0)%8
+  CASE turn.slot
    WHEN 1 THEN (e.payload->>'marketCap')::numeric>=100000 AND (e.payload->>'marketCap')::numeric<1000000
    WHEN 5 THEN (e.payload->>'marketCap')::numeric>=100000 AND (e.payload->>'marketCap')::numeric<1000000
    WHEN 3 THEN (e.payload->>'marketCap')::numeric BETWEEN 1000000 AND 50000000
    ELSE false END ELSE false END) DESC,
- (coalesce((SELECT max(id) FROM token_security_snapshots),0)%8 IN (0,2,4) AND flow.last_flow_observation IS NOT NULL
+ (turn.slot IN (0,2,4) AND flow.last_flow_observation IS NOT NULL
   AND flow.last_flow_observation > coalesce(p.observed_at,'-infinity'::timestamptz)
   AND flow.last_flow_observation BETWEEN now()-interval '5 minutes' AND now()) DESC,
- (coalesce((SELECT max(id) FROM token_security_snapshots),0)%2=1 AND e.payload->>'dexId' IN ('pumpswap','orca')) DESC,
- (coalesce((SELECT max(id) FROM token_security_snapshots),0)%8 IN (5,7) AND p.id IS NOT NULL) DESC,
+ (turn.slot IN (0,2) AND e.payload->>'dexId' IN ('pumpswap','orca') AND flow.last_trend
+  BETWEEN now()-interval '5 minutes' AND now() AND flow.last_trend>coalesce(p.observed_at,'-infinity'::timestamptz)) IS TRUE DESC,
+ (turn.slot%2=1 AND e.payload->>'dexId' IN ('pumpswap','orca')) DESC,
+ (turn.slot IN (5,7) AND p.id IS NOT NULL) DESC,
  p.observed_at NULLS FIRST,e.sequence LIMIT 1`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion, shield.MaxEntryImpactBps, stopProceeds, paper.CandidatePolicy, exitAdaptiveProfile).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

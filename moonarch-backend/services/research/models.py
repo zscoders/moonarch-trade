@@ -4,11 +4,11 @@ import numpy as np
 import lightgbm as lgb
 import xgboost as xgb
 from sklearn.isotonic import IsotonicRegression
-from replay import FEATURES, EMBARGO
+from replay import EMBARGO, FEATURES, FEE, HOLD, MOMENTUM_CONTEXT, NOTIONAL, TICK
 
 
-def matrix(rows):
-    return np.array([[row["features"].get(k, np.nan) for k in FEATURES] for row in rows], dtype=float)
+def matrix(rows, features=FEATURES):
+    return np.array([[row["features"].get(k, np.nan) for k in features] for row in rows], dtype=float)
 
 
 def available(rows, key, before):
@@ -32,6 +32,54 @@ def comparable_probe(row):
 def inside(features, bounds):
     return bool(bounds) and all(features.get(k) is not None and lo <= features[k] <= hi
                                 for k, (lo, hi) in bounds.items())
+
+
+def entry_reference(rows, scores):
+    latest = {}
+    for row, score in zip(rows, scores, strict=True):
+        if (row["entryGate"] and row["verified"] and row["signal"] and not row.get("earlyPool")
+                and (row["shield"] == "PASS" or row.get("simulationEligible"))):
+            latest[row["mint"]] = float(score)
+    if len(latest) >= 3:
+        return dict(mints=len(latest), medianScore=float(np.median(list(latest.values()))))
+
+
+def momentum_covers_cost(features):
+    return (features.get("netVolumeFlow1h", 0) > 0 and features.get("momentum_h1", 0) > 0
+            and 100 * features.get("momentum_m5", 0) >
+            max(0, features["roundTripCostBps"]) + 10_000 * 2 * FEE / NOTIONAL)
+
+
+def fit_trial(support, reference, params, test_start):
+    labels = [r["net"] / 1e6 for r in support]
+
+    def booster(features):
+        return lgb.train(params, lgb.Dataset(matrix(support, features), label=labels), num_boost_round=24)
+
+    features = FEATURES
+    selected = booster(features)
+    validation = [r for r in available(reference, "net", test_start)
+                  if all(k in r["features"] for k in MOMENTUM_CONTEXT)]
+    comparison = {"resolved": len(validation)}
+    if len(validation) >= 8 and len({r["mint"] for r in validation}) >= 3:
+        # Compare the same matured, low-friction probes before inference begins.
+        extended = FEATURES + MOMENTUM_CONTEXT
+        challenger = booster(extended)
+        target = np.array([r["net"] / 1e6 for r in validation])
+        base_scores = selected.predict(matrix(validation, features), num_threads=1)
+        momentum_scores = challenger.predict(matrix(validation, extended), num_threads=1)
+        comparison["baselineMAE"] = float(np.mean(np.abs(base_scores - target)))
+        comparison["momentumMAE"] = float(np.mean(np.abs(momentum_scores - target)))
+        if comparison["momentumMAE"] < comparison["baselineMAE"] and np.ptp(momentum_scores) > 0:
+            selected, features = challenger, extended
+    scores = selected.predict(matrix(reference, features), num_threads=1)
+    if np.ptp(scores) > 0:
+        trial = dict(features=list(features), medianScore=float(np.median(scores)),
+                     momentumValidation=comparison, model=selected.model_to_string())
+        eligible = entry_reference(reference, scores)
+        if eligible:
+            trial["entryReference"] = eligible
+        return trial
 
 
 def risk_partition(train, cal, train_rows, cal_rows, cal_start, test_start, history):
@@ -63,6 +111,18 @@ def fit(train_rows, cal_rows, cal_start, test_start, risk_history=()):
                 bounds[name] = [float(known.min()), float(known.max())]
     model = {"features": list(FEATURES), "heads": {}, "eligibleTraining":len(support), "inferenceFrom":test_start,
              "coverage": bounds, "maxEntryImpactBps": ENTRY_IMPACT_BPS}
+    # Launches get their own time-ordered check. Unresolved eligible probes
+    # inside the mature calibration window prevent promotion.
+    early_train = [r for r in support if r.get("earlyPool")]
+    early_cal = [r for r in cal_rows if r.get("earlyPool") and r["entryGate"] and r["verified"]
+                 and r["start"] + HOLD + TICK + EMBARGO < test_start]
+    if len(early_train) >= 20 and len({r["mint"] for r in early_train}) >= 3 and len(early_cal) >= 8:
+        by_mint = {}
+        for row in available(early_cal, "net", test_start):
+            by_mint.setdefault(row["mint"], []).append(row["net"])
+        if len(by_mint) >= 3 and sum(map(len, by_mint.values())) == len(early_cal):
+            model["earlyPoolValidated"] = bool(sum(np.mean(v) for v in by_mint.values()) > 0
+                                               and sum(sum(v) for v in by_mint.values()) > 0)
     for name in ("risk", "alpha", "exit"):
         target = "net" if name == "exit" else name
         train = available(train_rows, target, cal_start)
@@ -120,12 +180,10 @@ def fit(train_rows, cal_rows, cal_start, test_start, risk_history=()):
             # The general exit head also sees high-friction, often stopped probes.
             trial_params = dict(params, objective="regression_l1", num_leaves=4,
                                 min_data_in_leaf=max(5, len(support)//12))
-            booster = lgb.train(trial_params, lgb.Dataset(matrix(support),
-                                label=[r["net"]/1e6 for r in support]), num_boost_round=24)
-            scores = booster.predict(matrix(reference), num_threads=1)
-            if np.ptp(scores) > 0:
+            trial = fit_trial(support, reference, trial_params, test_start)
+            if trial:
                 model["paperTrial"] = dict(probes=len(support), reference=len(reference), bounds=bounds, peerWindow=PEER_WINDOW,
-                                           medianScore=float(np.median(scores)), model=booster.model_to_string())
+                                           **trial)
     return model
 
 
@@ -142,11 +200,13 @@ def predictions(model, rows, context=()):
         return []
     context = list(context[-PEER_WINDOW:])
     rows = context + rows
-    x = matrix(rows)
+    # A screen can still reference a run trained before the feature set changed.
+    x = matrix(rows, model["features"])
     result = [dict(risk=None, alpha=None, mean=None, p10=None, p50=None) for _ in rows]
     trial = model.get("paperTrial", {})
     if trial.get("model"):
-        scores = lgb.Booster(model_str=trial["model"]).predict(x, num_threads=1)
+        trial_x = matrix(rows, trial["features"]) if "features" in trial else x
+        scores = lgb.Booster(model_str=trial["model"]).predict(trial_x, num_threads=1)
         for out, score in zip(result, scores):
             out.update(trialMedianNet=float(score), trialCutoff=trial["medianScore"])
     for name, head in model["heads"].items():
@@ -178,6 +238,7 @@ def predictions(model, rows, context=()):
             strict = inside(r["features"], model["coverage"])
             in_trial = inside(r["features"], trial.get("bounds"))
             trial_buy = False
+            momentum_trial = False
             if in_trial and p["risk"] <= .01:
                 if "trialMedianNet" in p:
                     # Compare with other executable mints the model had seen by
@@ -193,15 +254,29 @@ def predictions(model, rows, context=()):
                     p["trialPeerMints"] = len(peers)
                     if len(peers) >= 3:
                         p["trialCutoff"] = float(np.median(list(peers.values())))
+                    elif (model.get("useEntryReferenceTrial") and trial.get("entryReference")
+                          and not r.get("earlyPool") and r["signal"]
+                          and momentum_covers_cost(r["features"])):
+                        p["trialCutoff"] = trial["entryReference"]["medianScore"]
+                        p["trialReferenceMints"] = trial["entryReference"]["mints"]
+                        momentum_trial = p["trialMedianNet"] < trial["medianScore"]
                     trial_buy = p["trialMedianNet"] >= p["trialCutoff"]
                 else:
                     # Reproduce the first virtual-trial artifact on its own screens.
                     trial_buy = p["mean"] >= trial["medianScore"] and p["p50"] >= -.015
-            if strict and p["risk"] <= .01 and p["alpha"] >= .75 and p["mean"] >= .01 and p["p10"] >= -.02:
+            qualified = strict and p["risk"] <= .01 and p["alpha"] >= .75 and p["mean"] >= .01 and p["p10"] >= -.02
+            if r.get("earlyPool"):
+                if not model.get("earlyPoolValidated"):
+                    reason = "EARLY_POOL_SUPPORT"
+                elif qualified or (p["mean"] > 0 and trial_buy and p.get("trialMedianNet", 0) > 0):
+                    reason = "EARLY_MOMENTUM"
+                else:
+                    reason = "RISK_OR_EDGE"
+            elif qualified:
                 reason = "QUALIFIED"
             elif trial_buy:
-                reason = "PAPER_MODEL_TRIAL"
+                reason = "PAPER_MOMENTUM_TRIAL" if momentum_trial else "PAPER_MODEL_TRIAL"
             else:
                 reason = "RISK_OR_EDGE" if strict or in_trial else "OUTSIDE_TRAINING_SUPPORT"
-        p.update(action="BLOCK" if reason=="AR_SHIELD_BLOCK" else "BUY" if reason in ("QUALIFIED","PAPER_MODEL_TRIAL") else "WAIT", reason=reason)
+        p.update(action="BLOCK" if reason=="AR_SHIELD_BLOCK" else "BUY" if reason in ("QUALIFIED","PAPER_MODEL_TRIAL","PAPER_MOMENTUM_TRIAL","EARLY_MOMENTUM") else "WAIT", reason=reason)
     return result[len(context):]

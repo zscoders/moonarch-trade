@@ -183,7 +183,8 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
  AND NOT EXISTS(SELECT 1 FROM token_security_snapshots n WHERE n.discovery=p.discovery AND n.id>p.id)
  AND cap.next_entry>0 AND cap.equity IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM paper_positions pos WHERE pos.session_id=e.session_id AND pos.mint=p.mint AND pos.state<>'CLOSED')
- ORDER BY (review.result IN ('PASS','WAIT')) DESC NULLS LAST,p.id DESC LIMIT 1`, shield.Version, paper.CandidatePolicy, s.SessionID, paper.SamplePolicy).Scan(&id, &mint, &strategy, &version, &run, &prediction, &reason, &entryCost, &aiRevision, &aiEnabled, &aiModel, &reviewResult)
+ ORDER BY (pred.prediction->>'action'='BUY' AND (review.id IS NULL OR review.result='PASS')) IS TRUE DESC,
+ (review.result IN ('PASS','WAIT')) DESC NULLS LAST,p.id DESC LIMIT 1`, shield.Version, paper.CandidatePolicy, s.SessionID, paper.SamplePolicy).Scan(&id, &mint, &strategy, &version, &run, &prediction, &reason, &entryCost, &aiRevision, &aiEnabled, &aiModel, &reviewResult)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -211,6 +212,7 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 			decision.Reason = "QUALIFIED"
 		}
 	}
+	momentumTrial := strategy == paper.CandidatePolicy && prediction.String == "BUY" && reason.String == "PAPER_MOMENTUM_TRIAL"
 	if strategy == paper.CandidatePolicy && decision.InProfile() {
 		_, strict := screeningProbe(d.Evidence, mint)
 		switch {
@@ -218,6 +220,21 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 			decision.Reason = "PRICE_IMPACT"
 		case !strict:
 			decision.Reason = "ENTRY_GATE"
+		case prediction.String == "BUY" && paper.EarlyPool(d.Evidence):
+			if reason.String == "EARLY_MOMENTUM" {
+				decision.Reason = "QUALIFIED"
+			} else {
+				decision.Reason = "EARLY_POOL_SUPPORT"
+			}
+		case momentumTrial:
+			if d.Evidence.Pair.PriceChange["h1"] > 0 && d.Report.Features["netVolumeFlow1h"] > 0 {
+				_, ok := paper.MomentumEntryQuotes(d.Evidence.Quotes[0], d.Evidence.Quotes[1], mint, paper.Notional, d.Evidence.DecisionAt, d.Evidence.Pair.PriceChange["m5"])
+				if ok {
+					decision.Reason = "QUALIFIED"
+					break
+				}
+			}
+			decision.Reason = "RISK_OR_EDGE"
 		case prediction.String == "BUY" && (reason.String == "QUALIFIED" || reason.String == "PAPER_MODEL_TRIAL"):
 			decision.Reason = "QUALIFIED"
 		case (prediction.String == "WAIT" || prediction.String == "BLOCK") && reason.String != "" && reason.String != "QUALIFIED":
@@ -313,7 +330,9 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 		now := time.Now().UTC()
 		qty, valid := paper.SizedEntryQuotes(buy, reverse, mint, entryCost, now)
 		fresh := paper.FreshScreen(d.Evidence, now)
-		if strategy == paper.SamplePolicy {
+		if momentumTrial || (sample && paper.EarlyPool(d.Evidence)) {
+			qty, valid = paper.MomentumEntryQuotes(buy, reverse, mint, entryCost, now, d.Evidence.Pair.PriceChange["m5"])
+		} else if strategy == paper.SamplePolicy {
 			qty, valid = paper.SimulationQuotes(buy, reverse, mint, entryCost, now)
 		}
 		if sample {
@@ -373,7 +392,7 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 			if err != nil {
 				return err
 			}
-			if strategy == paper.CandidatePolicy && reason.String == "PAPER_MODEL_TRIAL" {
+			if strategy == paper.CandidatePolicy && (reason.String == "PAPER_MODEL_TRIAL" || reason.String == "EARLY_MOMENTUM" || momentumTrial) {
 				decision.Reason = reason.String
 			}
 		}

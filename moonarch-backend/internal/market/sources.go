@@ -22,6 +22,7 @@ type Event struct {
 }
 
 type Cursor struct {
+	Launches         *LaunchCursor `json:"launches,omitempty"`
 	CatalogFlowAfter string `json:"catalogFlowAfter,omitempty"`
 	CatalogFlowNext  int64  `json:"catalogFlowNext,omitempty"`
 	ListingsNext     int64  `json:"listingsNext,omitempty"`
@@ -31,6 +32,8 @@ type Cursor struct {
 	OrcaNext         string `json:"orcaNext,omitempty"`
 	TrendingOffset   int    `json:"trendingOffset,omitempty"`
 	TrendingNext     int64  `json:"trendingNext,omitempty"`
+	DailyTrendOffset int    `json:"dailyTrendOffset,omitempty"`
+	DailyTrendNext   int64  `json:"dailyTrendNext,omitempty"`
 	OrganicNext      int64  `json:"organicNext,omitempty"`
 	OrganicOffset    int    `json:"organicOffset,omitempty"`
 	Head             string `json:"head,omitempty"`

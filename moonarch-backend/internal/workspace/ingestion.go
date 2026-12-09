@@ -144,9 +144,9 @@ func (s Store) commit(ctx context.Context, name string, cp checkpoint, at time.T
 			_, err = tx.ExecContext(ctx, `INSERT INTO discovery_cohorts(discovery,cohort,first_seen_at,admission)
     SELECT m.sequence,coalesce(nullif(e->>'cohort',''),'latest_profiles'),$1,
            jsonb_build_object('pairCreatedAt',e#>'{payload,pairCreatedAt}','liquidityUsd',e#>'{payload,liquidity,usd}')
-           || CASE WHEN e->>'cohort' IN ('paper_pumpswap','organic_flow','jupiter_trending_5m','raydium_catalog','orca_catalog') THEN jsonb_build_object('marketCapUsd',e#>'{payload,marketCap}') ELSE '{}'::jsonb END
+           || CASE WHEN e->>'cohort' IN ('paper_pumpswap','new_pumpswap','organic_flow','jupiter_trending_5m','jupiter_trending_24h','raydium_catalog','orca_catalog') THEN jsonb_build_object('marketCapUsd',e#>'{payload,marketCap}') ELSE '{}'::jsonb END
            || CASE WHEN e->>'cohort'='organic_flow' THEN coalesce(e->'organicAdmission','{}'::jsonb) ELSE '{}'::jsonb END
-           || CASE WHEN e->>'cohort'='jupiter_trending_5m' THEN coalesce(e->'trendingAdmission','{}'::jsonb) ELSE '{}'::jsonb END
+           || CASE WHEN e->>'cohort' IN ('jupiter_trending_5m','jupiter_trending_24h') THEN coalesce(e->'trendingAdmission','{}'::jsonb) ELSE '{}'::jsonb END
     FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS input(e,ord)
     JOIN market_events m ON m.source='discovery' AND m.event_key=e->>'key'
     WHERE e->>'kind'='pool.discovered' AND m.kind='pool.discovered'
@@ -158,8 +158,12 @@ func (s Store) commit(ctx context.Context, name string, cp checkpoint, at time.T
 			// observation time. A repeat of the same listing cannot trigger a refresh.
 			_, err = tx.ExecContext(ctx, `WITH seen AS (
     SELECT e->>'key' AS pool, e->>'cohort' AS cohort,
-      max((CASE e->>'cohort' WHEN 'organic_flow' THEN e#>>'{organicAdmission,statsAt}' ELSE e#>>'{trendingAdmission,statsAt}' END)::timestamptz) AS observed
-    FROM jsonb_array_elements($1::jsonb) e WHERE e->>'cohort' IN ('organic_flow','jupiter_trending_5m') GROUP BY 1,2
+      max(CASE e->>'cohort'
+          WHEN 'organic_flow' THEN (e#>>'{organicAdmission,statsAt}')::timestamptz
+          WHEN 'jupiter_trending_24h' THEN least((e#>>'{trendingAdmission,statsAt}')::timestamptz,
+                                                 (e#>>'{trendingAdmission,pairAt}')::timestamptz)
+          ELSE (e#>>'{trendingAdmission,statsAt}')::timestamptz END) AS observed
+    FROM jsonb_array_elements($1::jsonb) e WHERE e->>'cohort' IN ('organic_flow','jupiter_trending_5m','jupiter_trending_24h') GROUP BY 1,2
 ) UPDATE discovery_cohorts c SET last_flow_observation=seen.observed
   FROM seen JOIN market_events m ON m.source='discovery' AND m.event_key=seen.pool
   WHERE c.discovery=m.sequence AND c.cohort=seen.cohort

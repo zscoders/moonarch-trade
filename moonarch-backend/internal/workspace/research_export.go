@@ -191,15 +191,23 @@ func (s Store) exportResearch(ctx context.Context, w io.Writer, screens, quotes 
 		if e.Stats.ID == r.Mint && paper.Fresh(e.Stats.UpdatedAt, at, 5*time.Minute) && e.Stats.OrganicScore != nil {
 			features["organicScore"] = *e.Stats.OrganicScore
 		}
-		if paper.Fresh(e.PairAt, at, 90*time.Second) && e.Pair.PairAddress == r.Pool && e.Pair.BaseToken.Address == r.Mint {
+		if e.Issues["dex"] == "" && paper.Fresh(e.PairAt, at, 90*time.Second) && e.Pair.ChainID == "solana" && e.Pair.DexID == r.DEX && e.Pair.PairAddress == r.Pool && e.Pair.BaseToken.Address == r.Mint && e.Pair.QuoteToken.Address == c.Pair.QuoteToken.Address {
 			for key, v := range map[string]*float64{"liquidityUsd": e.Pair.Liquidity.USD, "marketCap": e.Pair.MarketCap} {
 				if v != nil {
 					features[key] = *v
 				}
 			}
-			for _, window := range []string{"m5", "h1"} {
+			for _, window := range []string{"m5", "h1", "h24"} {
 				if n, ok := e.Pair.PriceChange[window]; ok {
 					features["momentum_"+window] = n
+				}
+			}
+			short, hour := e.Pair.Txns["m5"], e.Pair.Txns["h1"]
+			if short.Buys != nil && short.Sells != nil && hour.Buys != nil && hour.Sells != nil &&
+				*short.Buys >= 0 && *short.Sells >= 0 && *hour.Buys >= *short.Buys && *hour.Sells >= *short.Sells {
+				total := float64(*hour.Buys) + float64(*hour.Sells)
+				if total > 0 {
+					features["txnShare5mOf1h"] = (float64(*short.Buys) + float64(*short.Sells)) / total
 				}
 			}
 		} else {
@@ -213,6 +221,9 @@ func (s Store) exportResearch(ctx context.Context, w io.Writer, screens, quotes 
 			signal = paper.SampleSignal(e)
 		}
 		record := map[string]any{"id": id, "pool": c.Sequence, "mint": r.Mint, "symbol": r.Symbol, "at": at, "verified": verified, "shield": r.Verdict, "entryGate": entryGate || sampleEligible, "simulationEligible": sampleEligible, "simulationScreen": shield.SimulationScreen(r), "quantity": quantity, "signal": signal, "s1": d.Reason == "QUALIFIED" && entryGate, "score": d.Score, "features": features, "path": outcomes}
+		if paper.EarlyPool(e) {
+			record["earlyPool"] = true
+		}
 		if rule != "" {
 			record["archivedRule"], record["archivedVerdict"], record["evaluationRule"] = originalRule, originalVerdict, rule
 			record["gates"] = r.Gates
