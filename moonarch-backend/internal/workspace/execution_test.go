@@ -61,6 +61,22 @@ func TestPhantomProof(t *testing.T) {
 	if got, err := s.Identity(ctx, other, origin, token); err != nil || got != "" {
 		t.Fatal("wallet session crossed accounts", err)
 	}
+	otherWallet := sol.NewWallet()
+	otherChallenge, err := s.Challenge(ctx, other, origin, otherWallet.PublicKey().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherProof := ed25519.Sign(ed25519.PrivateKey(otherWallet.PrivateKey), []byte(otherChallenge.Message))
+	otherToken, err := s.Login(ctx, other, origin, otherChallenge.ID, otherProof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Identity(ctx, other, origin, otherToken); err != nil || got != otherWallet.PublicKey().String() {
+		t.Fatal("second account wallet", err)
+	}
+	if got, err := s.Identity(ctx, user, origin, otherToken); err != nil || got != "" {
+		t.Fatal("wrong account for second wallet", err)
+	}
 	addr, err := s.Identity(ctx, user, origin, token)
 	if err != nil || addr != w.PublicKey().String() {
 		t.Fatal("session missing", err)

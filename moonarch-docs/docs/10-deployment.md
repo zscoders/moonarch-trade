@@ -22,7 +22,7 @@ Use the existing server allocation for this release. Profile and tune on that ha
 
 ## GitHub Actions deployment
 
-The root workflow **Release Moonarch** tests the selected main commit, builds the API, research and web images for Linux amd64, and publishes them to GHCR. The VPS pulls the exact image digests from the release. PostgreSQL 17 is pinned to the digest selected for that release. The production Compose project has its own persistent database and control volumes. The API and terminal listen on loopback. Use an SSH tunnel to access this single-operator terminal, or put an authenticated TLS gateway in front of it.
+The root workflow **Release Moonarch** tests the selected main commit, builds the API, research and web images for Linux amd64, and publishes them to GHCR. The VPS pulls the exact image digests from the release. PostgreSQL 17 is pinned to the digest selected for that release. The production Compose project has its own persistent database and control volumes. The API and terminal listen on loopback. Use an SSH tunnel to access this terminal, or put an authenticated TLS gateway in front of it.
 
 ### One-time VPS setup
 

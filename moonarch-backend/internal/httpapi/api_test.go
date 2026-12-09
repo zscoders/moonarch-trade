@@ -73,3 +73,41 @@ func TestModeAndMethodBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberPersonalWallet(t *testing.T) {
+	s := &testSessions{subject: "member", token: strings.Repeat("b", 43), email: "member@example.com", expires: time.Now().Add(time.Hour)}
+	auth := configuredAuth(t, s)
+	key := strings.Repeat("k", 32)
+	app := New(workspace.Store{}, key, auth)
+	for _, tc := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{"GET", "/v1/wallet?mode=PAPER", "", 200},
+		{"POST", "/v1/wallet", `{"action":"preview","mode":"SHADOW"}`, 403},
+		{"GET", "/v1/portfolio/summary", "", 403},
+		{"POST", "/v1/auto-trade/command", "{}", 403},
+		{"GET", "/v1/ai/integration", "", 403},
+		{"GET", "/v1/ws", "", 403},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		req.AddCookie(&http.Cookie{Name: operatorCookie, Value: s.token})
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Wallet-Origin", auth.origin)
+		req.Header.Set("X-Moonarch-Control", key)
+		res, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.StatusCode != tc.want {
+			t.Fatalf("%s: %d", tc.path, res.StatusCode)
+		}
+		if tc.want == 200 {
+			var info map[string]any
+			if err := json.NewDecoder(res.Body).Decode(&info); err != nil || len(info) != 2 || info["mode"] != "PAPER" || info["address"] != "" {
+				t.Fatalf("unexpected personal wallet response: %v %v", info, err)
+			}
+		}
+		res.Body.Close()
+	}
+}

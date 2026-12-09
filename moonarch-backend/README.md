@@ -8,11 +8,11 @@ docker compose up -d --build --wait
 
 Open [Auto Trade](http://localhost:3100/auto-trade). **Paper** selects the persistent virtual account. **Live Market** selects a separate virtual account on the same live feeds. The selection is in the URL and survives reload. The market workers feed a shared PostgreSQL archive for both views. Market snapshots refresh every 15 seconds. Paper portfolio snapshots stream every second. A missing feed, stale observation or disconnected API is shown explicitly.
 
-Compose binds web and API ports to loopback and places PostgreSQL on a private network with local trust authentication. Set `MOONARCH_WEB_PORT` and `MOONARCH_API_PORT` to override the host defaults (3100 and 8180). The terminal requires a Google operator session. Paper commands also require the server-held control capability.
+Compose binds web and API ports to loopback and places PostgreSQL on a private network with local trust authentication. Set `MOONARCH_WEB_PORT` and `MOONARCH_API_PORT` to override the host defaults (3100 and 8180). The trading controls require an operator session. Paper commands also require the server-held control capability.
 
-## Google operator login
+## Google account registration and login
 
-Create a **Web application** OAuth client in Google Cloud. Register the frontend origin followed by `/api/auth/google/callback` as an authorized redirect URI. The default Compose URI is `http://localhost:3100/api/auth/google/callback`. For `pnpm dev`, use port 3000. If the Google app is in testing, add each testing account as a test user. [Google OpenID Connect setup](https://developers.google.com/identity/openid-connect/openid-connect#appsetup)
+Create a **Web application** OAuth client in Google Cloud. Register the frontend origin followed by `/api/auth/google/callback` as an authorized redirect URI. The default Compose URI is `http://localhost:3100/api/auth/google/callback`. For `pnpm dev`, use port 3000. Select the External audience to allow accounts outside your Google Workspace. Moonarch requests only OpenID and email. [Google audience settings](https://support.google.com/cloud/answer/15549945?hl=en) [Google OpenID Connect setup](https://developers.google.com/identity/openid-connect/openid-connect#appsetup)
 
 Set these variables in the ignored `moonarch-backend/.env` for local Compose or in `~/moonarch-foundation/.env` on the VPS. Use the exact frontend origin with no trailing slash. Public deployments require HTTPS.
 

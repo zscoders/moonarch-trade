@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
-
 	"net/url"
 	"os"
 	"strings"
