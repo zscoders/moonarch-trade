@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"reflect"
 	"time"
 
 	"moonarch-backend/internal/paper"
@@ -124,7 +123,7 @@ func (s Store) exportResearch(ctx context.Context, w io.Writer, screens, quotes 
 		if err = json.Unmarshal(ev, &e); err != nil {
 			return err
 		}
-		verified := shield.SupportsVersion(r.RuleVersion) && reflect.DeepEqual(r, shield.EvaluateVersion(r.RuleVersion, c, e))
+		verified := shield.VerifyReport(r, c, e)
 		originalRule, originalVerdict := r.RuleVersion, r.Verdict
 		if rule != "" {
 			r = shield.EvaluateVersion(rule, c, e)

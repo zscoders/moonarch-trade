@@ -3,6 +3,7 @@ package shield
 import (
 	"fmt"
 	"math"
+	"reflect"
 	"slices"
 	"strconv"
 	"time"
@@ -16,6 +17,24 @@ func Evaluate(c Candidate, e Evidence) Report {
 
 // EvaluateVersion reproduces historical decisions with their original rules.
 func EvaluateVersion(version string, c Candidate, e Evidence) Report {
+	return evaluateVersion(version, c, e, nil)
+}
+
+// VerifyReport also reproduces the fused multiply-add used by some CPUs to
+// record the holder index before rounding was made explicit.
+func VerifyReport(archived Report, c Candidate, e Evidence) bool {
+	if !SupportsVersion(archived.RuleVersion) {
+		return false
+	}
+	var fusedHHI float64
+	replayed := evaluateVersion(archived.RuleVersion, c, e, &fusedHHI)
+	if _, present := replayed.Features["clusterHhiObserved"]; present && archived.Features["clusterHhiObserved"] == fusedHHI {
+		replayed.Features["clusterHhiObserved"] = fusedHHI
+	}
+	return reflect.DeepEqual(archived, replayed)
+}
+
+func evaluateVersion(version string, c Candidate, e Evidence, fusedHHI *float64) Report {
 	r := Report{Mint: c.Pair.BaseToken.Address, Pool: c.Pair.PairAddress, Symbol: c.Pair.BaseToken.Symbol, DEX: c.Pair.DexID, Sequence: c.Sequence, RuleVersion: version, AsOf: e.DecisionAt, Verdict: "PASS", Features: map[string]float64{}}
 	if c.Invalid || c.Sequence <= 0 || c.ObservedAt.IsZero() || c.ObservedAt.After(e.DecisionAt) || c.Pair.ChainID != "solana" || !ValidKey(r.Mint) || !ValidKey(r.Pool) || !ValidKey(c.Pair.QuoteToken.Address) {
 		r.gate("Mint", "UNKNOWN", "DISCOVERY_INVALID", "A valid earlier Solana discovery record is required.")
@@ -98,7 +117,7 @@ func EvaluateVersion(version string, c Candidate, e Evidence) Report {
 	} else if !validMint || !validPool || e.Holders.Slot < e.Chain.Slot || !fresh(e.HoldersAt, e.DecisionAt, 90*time.Second) {
 		r.gate("Wallets", "UNKNOWN", "HOLDERS_UNKNOWN", "Verified vaults, supply and a finalized holder snapshot are required.")
 	} else {
-		walletChecks(&r, e.Holders, p, supply)
+		walletChecks(&r, e.Holders, p, supply, fusedHHI)
 	}
 	flowChecks(&r, pair, e)
 	quoteChecks(&r, e)
@@ -113,7 +132,7 @@ func relative(current, previous *float64) *float64 {
 	return &v
 }
 
-func walletChecks(r *Report, h Holdings, p PoolState, supply uint64) {
+func walletChecks(r *Report, h Holdings, p PoolState, supply uint64, fusedHHI *float64) {
 	owners := map[string]uint64{}
 	links := controlLinks{}
 	accounts := map[string]bool{}
@@ -169,7 +188,11 @@ func walletChecks(r *Report, h Holdings, p PoolState, supply uint64) {
 	slices.Reverse(balances)
 	for _, n := range balances {
 		fraction := pct(n) / 100
-		hhi += fraction * fraction
+		// Round the product before adding, on both arm64 and amd64.
+		hhi += float64(fraction * fraction)
+		if fusedHHI != nil {
+			*fusedHHI = math.FMA(fraction, fraction, *fusedHHI)
+		}
 	}
 	var top uint64
 	for _, n := range balances[:min(10, len(balances))] {

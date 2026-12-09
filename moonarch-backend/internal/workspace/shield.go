@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"reflect"
 	"time"
 
 	"moonarch-backend/internal/paper"
@@ -332,7 +331,7 @@ func (s Store) Token(ctx context.Context, mint string, id int64) (SecurityDetail
 	d.Replay = "ARCHIVED_RULE"
 	if shield.SupportsVersion(d.Report.RuleVersion) {
 		d.Replay = "MISMATCH"
-		if reflect.DeepEqual(shield.EvaluateVersion(d.Report.RuleVersion, d.Discovery, d.Evidence), d.Report) {
+		if shield.VerifyReport(d.Report, d.Discovery, d.Evidence) {
 			d.Replay = "VERIFIED"
 		}
 	}

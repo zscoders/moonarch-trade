@@ -118,6 +118,25 @@ func TestPassingSnapshotAndReplay(t *testing.T) {
 		t.Fatal("archive replay differs")
 	}
 }
+func TestHolderIndexReplaysBothArchivedRoundingModes(t *testing.T) {
+	c, e := fixture()
+	e.Holders.Rows = e.Holders.Rows[:4]
+	e.Holders.Rows[2].Amount, e.Holders.Rows[3].Amount = "254", "246"
+	r := Evaluate(c, e)
+	const key = "clusterHhiObserved"
+	if r.Features[key] != 0x1.0010c6f7a0b60p-1 || !VerifyReport(r, c, e) {
+		t.Fatal("new reports must round the squared fraction before accumulation", r.Features[key])
+	}
+	r.Features[key] = 0x1.0010c6f7a0b5fp-1
+	if !VerifyReport(r, c, e) {
+		t.Fatal("could not replay the historical fused multiply-add result")
+	}
+	r.Features[key] = math.Nextafter(r.Features[key], 0)
+	if VerifyReport(r, c, e) {
+		t.Fatal("accepted a holder index never produced by either implementation")
+	}
+}
+
 func TestReverseAtConservativeFill(t *testing.T) {
 	c, e := fixture()
 	e.ReverseAtMinimum = true
