@@ -256,6 +256,11 @@ class PaperInferenceTests(unittest.TestCase):
             db.execute("""CREATE TEMP TABLE research_predictions
                 (run_id text,screen_id bigint,prediction jsonb,PRIMARY KEY(run_id,screen_id))""")
             db.execute("CREATE TEMP TABLE paper_screen_model(screen_id bigint,run_id text)")
+            db.execute("CREATE TEMP TABLE paper_model_checkpoints(run_id text,artifact jsonb)")
+            db.execute("CREATE TEMP TABLE paper_screen_checkpoint(screen_id bigint,run_id text)")
+            db.execute("CREATE TEMP TABLE paper_checkpoint_predictions (LIKE research_predictions INCLUDING ALL)")
+            db.execute("INSERT INTO paper_model_checkpoints VALUES ('pinned','{}')")
+            db.execute("INSERT INTO paper_screen_checkpoint VALUES (102,'pinned')")
             db.execute("""INSERT INTO research_runs VALUES ('prior','{}',90,0,now()),('new','{}',101,0,now())""")
             db.execute("INSERT INTO paper_screen_model VALUES (101,'prior'),(102,'new')")
             rows = [dict(id=i, at=stamp(1000+i), shield="BLOCK", mint=str(i), symbol="TEST") for i in (101,102)]
@@ -264,6 +269,8 @@ class PaperInferenceTests(unittest.TestCase):
             found = db.execute("""SELECT screen_id,run_id,prediction->>'action'
                                   FROM research_predictions ORDER BY screen_id,run_id""").fetchall()
             self.assertEqual(found, [(101,"new","BLOCK"), (101,"prior","BLOCK"), (102,"new","BLOCK")])
+            self.assertEqual(db.execute("SELECT screen_id,run_id FROM paper_checkpoint_predictions").fetchall(),
+                             [(102, "pinned")])
             self.assertTrue(db.execute("SELECT bool_and((prediction->>'recordedAt')::timestamptz IS NOT NULL) FROM research_predictions").fetchone()[0])
 
 

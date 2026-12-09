@@ -162,29 +162,31 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 	var aiModel string
 	var reviewResult sql.NullString
 	var entryCost int64
-	var run, prediction, reason sql.NullString
+	var run, checkpoint, prediction, reason sql.NullString
 	// Use the newest model already available at the time of this screen. A
 	// missing prediction leaves the screen eligible for the next inference poll.
-	err := s.DB.QueryRowContext(ctx, `SELECT p.id,p.mint,e.strategy,e.version,r.run_id,
+	err := s.DB.QueryRowContext(ctx, `SELECT p.id,p.mint,e.strategy,e.version,r.run_id,ck.run_id,
  pred.prediction->>'action',pred.prediction->>'reason',cap.next_entry,ai.revision,ai.enabled,ai.model,review.result
  FROM token_security_snapshots p CROSS JOIN paper_engine e
  JOIN paper_capacity cap USING(session_id)
  CROSS JOIN ai_integration ai
  LEFT JOIN ai_reviews review ON ai.enabled AND review.revision=ai.revision AND review.screen_id=p.id
  AND review.session_id=e.session_id AND review.strategy=e.strategy
- LEFT JOIN paper_screen_model r ON e.strategy=$2 AND r.screen_id=p.id
- LEFT JOIN research_predictions pred ON pred.run_id=r.run_id AND pred.screen_id=p.id
- AND pred.prediction->>'mint'=p.mint
+ LEFT JOIN paper_screen_checkpoint ck ON e.mode='PAPER' AND e.strategy=$2 AND ck.screen_id=p.id
+ LEFT JOIN paper_screen_model r ON ck.run_id IS NULL AND e.strategy=$2 AND r.screen_id=p.id
+ LEFT JOIN research_predictions native ON native.run_id=r.run_id AND native.screen_id=p.id
+ LEFT JOIN paper_checkpoint_predictions fixed ON fixed.run_id=ck.run_id AND fixed.screen_id=p.id
+ CROSS JOIN LATERAL (SELECT coalesce(fixed.prediction,native.prediction) AS prediction) pred
  WHERE e.session_id=$3 AND e.state='RUNNING' AND e.fault='' AND e.exit_heartbeat>now()-interval '12 seconds' AND e.recovered_at IS NOT NULL AND e.last_audit>now()-interval '12 seconds'
  AND (review.id IS NULL OR review.result<>'' OR coalesce(review.started_at + interval '52 seconds', review.created_at + interval '25 seconds') < now())
- AND (e.strategy<>$2 OR pred.screen_id IS NOT NULL)
+ AND (e.strategy<>$2 OR pred.prediction->>'mint'=p.mint)
  AND (p.report->>'verdict'='PASS' OR (e.strategy IN ($2,$4) AND p.sample_eligible)) AND p.rule_version=$1 AND p.observed_at>=now()-interval '90 seconds'
  AND NOT EXISTS(SELECT 1 FROM paper_decisions d WHERE d.screen_id=p.id AND d.session_id=e.session_id)
  AND NOT EXISTS(SELECT 1 FROM token_security_snapshots n WHERE n.discovery=p.discovery AND n.id>p.id)
  AND cap.next_entry>0 AND cap.equity IS NOT NULL
  AND NOT EXISTS(SELECT 1 FROM paper_positions pos WHERE pos.session_id=e.session_id AND pos.mint=p.mint AND pos.state<>'CLOSED')
  ORDER BY (pred.prediction->>'action'='BUY' AND (review.id IS NULL OR review.result='PASS')) IS TRUE DESC,
- (review.result IN ('PASS','WAIT')) DESC NULLS LAST,p.id DESC LIMIT 1`, shield.Version, paper.CandidatePolicy, s.SessionID, paper.SamplePolicy).Scan(&id, &mint, &strategy, &version, &run, &prediction, &reason, &entryCost, &aiRevision, &aiEnabled, &aiModel, &reviewResult)
+ (review.result IN ('PASS','WAIT')) DESC NULLS LAST,p.id DESC LIMIT 1`, shield.Version, paper.CandidatePolicy, s.SessionID, paper.SamplePolicy).Scan(&id, &mint, &strategy, &version, &run, &checkpoint, &prediction, &reason, &entryCost, &aiRevision, &aiEnabled, &aiModel, &reviewResult)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
@@ -345,7 +347,7 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 			}
 		}
 		components, _ := json.Marshal(decision.Components)
-		_, err = tx.ExecContext(ctx, `INSERT INTO paper_decisions(screen_id,session_id,policy,action,reason,score,components,research_run,ai_model) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)`, id, e.ID, strategy, action, decision.Reason, decision.Score, components, run, reviewedModel)
+		_, err = tx.ExecContext(ctx, `INSERT INTO paper_decisions(screen_id,session_id,policy,action,reason,score,components,research_run,checkpoint_run,ai_model) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, e.ID, strategy, action, decision.Reason, decision.Score, components, run, checkpoint, reviewedModel)
 		if err != nil {
 			return err
 		}

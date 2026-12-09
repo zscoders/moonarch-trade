@@ -4,14 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"flag"
+	"fmt"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"log"
+	"moonarch-backend/internal/shield"
 	"moonarch-backend/internal/workspace"
 	"os"
 	"time"
 )
 
 func main() {
+	ruleVersion := flag.Bool("rule-version", false, "print the compiled AR-Shield inference rule")
 	screens := flag.Int64("screens", -1, "freeze at this security snapshot")
 	quotes := flag.Int64("quotes", -1, "freeze at this research quote")
 	latest := flag.Bool("latest", false, "export recent inference inputs")
@@ -22,6 +25,10 @@ func main() {
 	flag.Int64Var(&cohort.After, "after-screen", 0, "select the first fresh screen per baseline discovery after this watermark")
 	flag.StringVar(&cohort.Rule, "evaluate-rule", "", "replay the cohort with this AR-Shield rule")
 	flag.Parse()
+	if *ruleVersion {
+		fmt.Println(shield.Version)
+		return
+	}
 	if *screens < -1 || *quotes < -1 {
 		log.Fatal("invalid watermark")
 	}

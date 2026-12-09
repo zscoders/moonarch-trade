@@ -69,7 +69,8 @@ def train(db, args):
     return run_id
 
 
-def score_run(db, run_id, artifact, rows, target_ids):
+def score_run(db, run_id, artifact, rows, target_ids, *, checkpoint=False):
+    table = "paper_checkpoint_predictions" if checkpoint else "research_predictions"
     out = predictions(artifact,rows) if artifact else []
     for i,r in enumerate(rows):
         if r["id"] not in target_ids or seconds(r["at"]) < artifact.get("inferenceFrom", 0):
@@ -80,7 +81,7 @@ def score_run(db, run_id, artifact, rows, target_ids):
             prediction = {"action": "WAIT", "reason": "NO_FITTED_MODEL"}
         else:
             prediction = {"action": "BLOCK", "reason": "AR_SHIELD_BLOCK"}
-        db.execute("""INSERT INTO research_predictions(run_id,screen_id,prediction)
+        db.execute(f"""INSERT INTO {table}(run_id,screen_id,prediction)
                     VALUES(%s,%s,%s || jsonb_build_object('recordedAt',clock_timestamp())) ON CONFLICT DO NOTHING""",
                    (run_id,r["id"],Jsonb(dict(**prediction,at=r["at"],symbol=r["symbol"],mint=r["mint"]))))
 
@@ -106,6 +107,15 @@ def infer_rows(db, rows):
         (targets,)).fetchall()
     for run_id, artifact, screens in runs:
         score_run(db, run_id, artifact, rows, set(screens))
+
+    pinned = db.execute("""SELECT c.run_id,c.artifact,p.screens FROM paper_model_checkpoints c
+        JOIN (SELECT m.run_id,array_agg(m.screen_id) AS screens FROM paper_screen_checkpoint m
+              WHERE m.screen_id=ANY(%s) AND NOT EXISTS (
+                  SELECT 1 FROM paper_checkpoint_predictions done
+                  WHERE done.run_id=m.run_id AND done.screen_id=m.screen_id)
+              GROUP BY m.run_id) p USING(run_id)""", (targets,)).fetchall()
+    for run_id, artifact, screens in pinned:
+        score_run(db, run_id, artifact, rows, set(screens), checkpoint=True)
 
 
 def infer(db):

@@ -194,7 +194,35 @@ func checkModelDecision(t *testing.T, buyReason, mode string) {
 	nextScreen()
 	// The in-sample test run is eligible for this later screen. Only its
 	// prediction for this exact screen can authorize an entry.
-	predict("in_sample", "BUY", buyReason)
+	expectedRun := "in_sample"
+	if buyReason == "QUALIFIED" {
+		_, err = s.DB.ExecContext(ctx, `INSERT INTO paper_model_checkpoints VALUES ('released','checksum','{}','{}')`)
+		check(err)
+		_, err = s.DB.ExecContext(ctx, `INSERT INTO paper_model_activations(run_id,activated_at)
+ SELECT 'released', observed_at FROM token_security_snapshots WHERE id=$1`, id)
+		check(err)
+		if mode == "PAPER" {
+			expectedRun = "released"
+			predict("in_sample", "WAIT", "RISK_OR_EDGE")
+			check(engine.entry(ctx, CycleQuote{}))
+			var consumed bool
+			check(s.DB.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM paper_decisions WHERE screen_id=$1)", id).Scan(&consumed))
+			if consumed {
+				t.Fatal("missing checkpoint prediction fell back to a native prediction")
+			}
+		} else {
+			predict("in_sample", "BUY", buyReason)
+		}
+		fixedAction := "WAIT"
+		if mode == "PAPER" {
+			fixedAction = "BUY"
+		}
+		_, err = s.DB.ExecContext(ctx, `INSERT INTO paper_checkpoint_predictions VALUES('released',$1,
+ jsonb_build_object('mint',$2::text,'action',$3::text,'reason','QUALIFIED'))`, id, mint, fixedAction)
+		check(err)
+	} else {
+		predict("in_sample", "BUY", buyReason)
+	}
 	if buyReason == "PAPER_MOMENTUM_TRIAL" {
 		// A newer WAIT on another pool must not consume the tick for a fresh BUY.
 		_, err := s.DB.ExecContext(ctx, `WITH other AS (
@@ -209,8 +237,8 @@ func checkModelDecision(t *testing.T, buyReason, mode string) {
 	}
 	check(engine.entry(ctx, CycleQuote{sellMinimum: "4998000"}))
 	var score int
-	check(s.DB.QueryRowContext(ctx, "SELECT action,policy,research_run,score,reason FROM paper_decisions WHERE screen_id=$1", id).Scan(&action, &policy, &model, &score, &reason))
-	if action != "BUY" || policy != paper.CandidatePolicy || model != "in_sample" || score >= 85 || reason != buyReason {
+	check(s.DB.QueryRowContext(ctx, "SELECT action,policy,coalesce(checkpoint_run,research_run),score,reason FROM paper_decisions WHERE screen_id=$1", id).Scan(&action, &policy, &model, &score, &reason))
+	if action != "BUY" || policy != paper.CandidatePolicy || model != expectedRun || score >= 85 || reason != buyReason {
 		t.Fatalf("distinct model entry: %s %s %s %d", action, policy, model, score)
 	}
 	check(engine.entry(ctx, CycleQuote{sellMinimum: "4998000"}))
@@ -221,11 +249,12 @@ func checkModelDecision(t *testing.T, buyReason, mode string) {
 		t.Fatalf("incorrect five-USDC paper position: %+v", p.Growth)
 	}
 	var opened []struct {
+		ResearchRun string
 		ExitProfile string
 		EntryCapUSD *float64
 	}
 	check(json.Unmarshal(p.Rows, &opened))
-	if len(opened) != 1 || opened[0].ExitProfile != exitAdaptiveProfile || opened[0].EntryCapUSD == nil || *opened[0].EntryCapUSD != *ev.Pair.MarketCap {
+	if len(opened) != 1 || opened[0].ResearchRun != expectedRun || opened[0].ExitProfile != exitAdaptiveProfile || opened[0].EntryCapUSD == nil || *opened[0].EntryCapUSD != *ev.Pair.MarketCap {
 		t.Fatalf("adaptive entry missing its original market cap: %s", p.Rows)
 	}
 	if perf := p.Growth.ModelPerformance; perf == nil || *perf != (ModelPerformance{Open: 1}) {
@@ -245,7 +274,7 @@ func checkModelDecision(t *testing.T, buyReason, mode string) {
 	check(err)
 	var recent []struct{ Policy, ResearchRun string }
 	check(json.Unmarshal(p.Recent, &recent))
-	if p.Strategy != paper.Policy || p.Active != 0 || p.Closed != 1 || p.Fault != "" || len(recent) != 1 || recent[0].Policy != paper.CandidatePolicy || recent[0].ResearchRun != "in_sample" || *p.Realized != "2550510" || p.Growth.ReturnProfileClosed != 1 || p.Growth.ReturnTargetHits != 1 {
+	if p.Strategy != paper.Policy || p.Active != 0 || p.Closed != 1 || p.Fault != "" || len(recent) != 1 || recent[0].Policy != paper.CandidatePolicy || recent[0].ResearchRun != expectedRun || *p.Realized != "2550510" || p.Growth.ReturnProfileClosed != 1 || p.Growth.ReturnTargetHits != 1 {
 		t.Fatalf("incorrect exit attribution %s %s %s", p.Strategy, p.Fault, p.Recent)
 	}
 	check(s.Command(ctx, command("set-strategy", paper.CandidatePolicy)))

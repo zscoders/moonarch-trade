@@ -160,8 +160,12 @@ func (s Store) Portfolio(ctx context.Context, session string) (Portfolio, error)
 		err = tx.QueryRowContext(ctx, `SELECT coalesce((artifact->>'eligibleTraining')::int,0),
     coalesce(jsonb_typeof(artifact->'coverage')='object' AND artifact->'coverage'<>'{}'::jsonb,false),
     coalesce((artifact#>>'{paperTrial,probes}')::int,0)
-   FROM research_runs WHERE report#>>'{manifest,policy}'=$1 AND created_at<=now()
-   ORDER BY screen_through DESC,quote_through DESC,created_at DESC,id DESC LIMIT 1`, p.Strategy).Scan(&support.Eligible, &support.HasBounds, &support.TrialProbes)
+   FROM (SELECT coalesce(
+     (SELECT c.artifact FROM paper_model_activations a JOIN paper_model_checkpoints c USING(run_id)
+      WHERE $2='PAPER' AND a.activated_at<=now() ORDER BY a.activated_at DESC LIMIT 1),
+     (SELECT artifact FROM research_runs WHERE report#>>'{manifest,policy}'=$1 AND created_at<=now()
+      ORDER BY screen_through DESC,quote_through DESC,created_at DESC,id DESC LIMIT 1)
+   ) AS artifact) selected WHERE artifact IS NOT NULL`, p.Strategy, p.Mode).Scan(&support.Eligible, &support.HasBounds, &support.TrialProbes)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return p, err
 		}
@@ -172,7 +176,7 @@ func (s Store) Portfolio(ctx context.Context, session string) (Portfolio, error)
  count(*) FILTER(WHERE p.state='CLOSED'), count(*) FILTER(WHERE p.state='CLOSED' AND p.realized>0),
  coalesce(sum(p.realized) FILTER(WHERE p.state='CLOSED'),0)
  FROM paper_positions p JOIN paper_decisions d USING(session_id,screen_id)
- WHERE p.session_id=$1 AND d.policy=$2 AND d.action='BUY' AND d.research_run IS NOT NULL`,
+ WHERE p.session_id=$1 AND d.policy=$2 AND d.action='BUY' AND coalesce(d.checkpoint_run,d.research_run) IS NOT NULL`,
 			session, p.Strategy).Scan(&performance.Open, &performance.Closed, &performance.Wins, &performance.Net)
 		if err != nil {
 			return p, err
@@ -187,7 +191,7 @@ func (s Store) Portfolio(ctx context.Context, session string) (Portfolio, error)
 		{&p.Rows, `SELECT ` + positionPayload + ` AS row FROM paper_strategy_positions p ` + positionMarkets + ` WHERE p.session_id=$1 AND p.state<>'CLOSED' ORDER BY p.id`},
 		{&p.Recent, `SELECT ` + positionPayload + ` AS row FROM (SELECT payload,closed_at FROM paper_strategy_positions WHERE session_id=$1 AND state='CLOSED' ORDER BY closed_at DESC LIMIT 5) p ` + positionMarkets + ` ORDER BY p.closed_at DESC`},
 		{&p.Ledger, `SELECT jsonb_build_object('id',id::text,'position',position_id::text,'side',side,'cash',cash_delta::text,'reserve',reserve_delta::text,'feeBuffer',fee_delta::text,'fee',fee_cost::text,'quantity',token_delta::text,'net',realized::text,'at',posted_at) row FROM paper_ledger WHERE position_id IN (SELECT id FROM paper_positions WHERE session_id=$1) ORDER BY id DESC LIMIT 10`},
-		{&p.Decisions, `SELECT jsonb_build_object('screen',screen_id::text,'action',action,'policy',policy,'researchRun',research_run,'aiModel',ai_model,'score',score,'reason',reason,'components',components,'at',observed_at) row FROM paper_decisions WHERE session_id=$1 ORDER BY observed_at DESC LIMIT 8`},
+		{&p.Decisions, `SELECT jsonb_build_object('screen',screen_id::text,'action',action,'policy',policy,'researchRun',coalesce(checkpoint_run,research_run),'aiModel',ai_model,'score',score,'reason',reason,'components',components,'at',observed_at) row FROM paper_decisions WHERE session_id=$1 ORDER BY observed_at DESC LIMIT 8`},
 		{&p.History, `SELECT jsonb_build_object('at',observed_at,'price',(equity_units/1000000.0)::text) row FROM (SELECT observed_at,equity_units FROM paper_events WHERE session_id=$1 ORDER BY sequence DESC LIMIT 300) h ORDER BY observed_at`},
 	} {
 		var raw []byte
