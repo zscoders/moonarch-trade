@@ -28,15 +28,17 @@ export async function GET(req: Request) {
   }
 }
 export async function POST(req: Request) {
-  const origin = req.headers.get("origin");
-  // The Compose terminal is a loopback-only single-operator capability.
+  const origin = req.headers.get("origin") ?? "";
+  const url = URL.parse(origin);
+  const local = url && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)
+    && (url.protocol === "http:" || url.protocol === "https:");
+  const production = url?.protocol === "https:" && origin === process.env.MOONARCH_PUBLIC_ORIGIN;
   if (
-    !origin ||
-    new URL(origin).host !== req.headers.get("host") ||
-    !["localhost", "127.0.0.1", "[::1]"].includes(new URL(origin).hostname) ||
-    !req.headers.get("content-type")?.startsWith("application/json")
+    !url || url.origin !== origin || url.host !== req.headers.get("host") ||
+    !(local || production) ||
+    req.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json"
   )
-    return Response.json({ code: "LOCAL_OPERATOR_REQUIRED" }, { status: 403 });
+    return Response.json({ code: "INVALID_PAPER_ORIGIN" }, { status: 403 });
   try {
     const b = await req.json();
     if (!(await selected(b.mode, b.sessionId)))
