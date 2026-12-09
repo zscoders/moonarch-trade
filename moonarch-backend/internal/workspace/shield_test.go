@@ -19,6 +19,52 @@ type captureFunc func(shield.Candidate) shield.Evidence
 
 func (f captureFunc) Capture(_ context.Context, c shield.Candidate) shield.Evidence { return f(c) }
 
+func TestPaperCandidateTurnRetriesOneMiss(t *testing.T) {
+	ctx, open := testSchema(t)
+	s := Store{DB: open()}
+	defer s.DB.Close()
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO market_events(source,event_key,kind,observed_at,payload)
+ SELECT 'discovery',name,'pool.discovered',now(),jsonb_build_object('baseToken',jsonb_build_object('symbol',name))
+ FROM unnest(ARRAY['two misses','one miss','fresh']) name`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO token_security_snapshots(id,discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible)
+ OVERRIDING SYSTEM VALUE
+ SELECT v.id,e.sequence,v.prev,v.name,$1,now()-v.age,'{}','{}',v.eligible FROM (VALUES
+ (1,'two misses',0,interval '12 minutes',true),(2,'two misses',1,interval '7 minutes',false),
+ (3,'two misses',2,interval '4 minutes',false),(4,'one miss',0,interval '2 hours',true),
+ (5,'one miss',4,interval '2 minutes',false),(6,'fresh',0,interval '10 seconds',true)
+ ) v(id,name,prev,age,eligible) JOIN market_events e ON e.event_key=v.name`, shield.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.DB.ExecContext(ctx, `SELECT setval(pg_get_serial_sequence('token_security_snapshots','id'),6)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want string) {
+		t.Helper()
+		var got string
+		worked, err := s.screenOne(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
+			got = c.Pair.BaseToken.Symbol
+			return shield.Evidence{DecisionAt: time.Now().UTC()}
+		}))
+		if err != nil || worked != (want != "") || got != want {
+			t.Fatalf("screened %q, want %q, worked %v, err %v", got, want, worked, err)
+		}
+	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE paper_engine SET state='RUNNING',strategy=$1 WHERE mode='PAPER'`, paper.CandidatePolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("") // Expired eligibility, two consecutive misses, and a fresh screen are all ineligible.
+	if _, err = s.DB.ExecContext(ctx, `UPDATE token_security_snapshots SET observed_at=now()-interval '10 minutes' WHERE id=4`); err != nil {
+		t.Fatal(err)
+	}
+	check("one miss")
+}
+
 func TestVolatileScreenUsesCompletePathsBelowImpactCap(t *testing.T) {
 	ctx, open := testSchema(t)
 	db := open()

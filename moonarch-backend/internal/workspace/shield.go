@@ -62,7 +62,16 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
  s.observed_at DESC,s.id DESC LIMIT 1`
 	const screenCost = paper.Notional + paper.Fee
 	const stopProceeds = screenCost + paper.Fee - (screenCost+49)/50
+	// On the existing candidate turn, refresh recently eligible pools in age order.
+	// Retain one retry after a miss. All decisions still use the new capture.
 	err := s.DB.QueryRowContext(ctx, `WITH turn AS MATERIALIZED (SELECT coalesce(max(id),0)%8 AS slot FROM token_security_snapshots),
+ recent_paper_candidates AS MATERIALIZED (
+ SELECT discovery,max(id) AS last_candidate FROM token_security_snapshots
+ WHERE (SELECT slot FROM turn)=6 AND rule_version=$1 AND (sample_eligible OR report->>'verdict'='PASS')
+ AND observed_at BETWEEN now()-interval '1 hour' AND now()
+ AND EXISTS(SELECT 1 FROM paper_engine WHERE mode='PAPER' AND state='RUNNING' AND fault='' AND strategy=$9)
+ GROUP BY discovery
+ ),
  live_pools AS MATERIALIZED (
  SELECT p.discovery FROM phantom_swaps b JOIN token_security_snapshots p ON p.id=b.screen_id
  WHERE b.side='BUY' AND b.state IN ('SIGNED','FILLED') AND NOT EXISTS(SELECT 1 FROM phantom_swaps x WHERE x.parent=b.id AND x.state='FILLED')
@@ -84,8 +93,10 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
     FROM discovery_cohorts
     WHERE discovery=e.sequence AND cohort IN ('organic_flow','jupiter_trending_5m','jupiter_trending_24h')
  ) flow ON true
- LEFT JOIN LATERAL (SELECT id,observed_at,evidence,rule_version,report,sample_eligible FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5,$6,$11) ORDER BY id DESC LIMIT 1) p ON true
+ LEFT JOIN LATERAL (SELECT id,previous_id,observed_at,evidence,rule_version,report,sample_eligible FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5,$6,$11) ORDER BY id DESC LIMIT 1) p ON true
+ LEFT JOIN recent_paper_candidates recent ON recent.discovery=e.sequence AND recent.last_candidate IN (p.id,p.previous_id)
  WHERE e.kind='pool.discovered' AND e.source='discovery' AND (p.id IS NULL OR p.rule_version<>$1 OR p.id<=req.after_screen OR p.observed_at<now()-interval '5 minutes'
+ OR (recent.discovery IS NOT NULL AND p.observed_at<now()-interval '60 seconds')
  OR (turn.slot=0 AND launch.discovery IS NOT NULL AND p.observed_at<now()-interval '2 minutes')
  OR (turn.slot IN (0,2) AND e.payload->>'dexId' IN ('pumpswap','orca')
      AND p.observed_at<now()-interval '60 seconds' AND flow.last_trend>p.observed_at
@@ -102,6 +113,8 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
  (turn.slot%2=0 AND p.id IS NULL AND launch.discovery IS NOT NULL AND
   (launch.admission->>'pairCreatedAt')::bigint >= extract(epoch FROM now()-interval '2 minutes')*1000) IS TRUE DESC,
  (turn.slot=0 AND launch.discovery IS NOT NULL) DESC,
+ (recent.discovery IS NOT NULL) DESC,
+ CASE WHEN recent.discovery IS NOT NULL THEN p.observed_at END ASC NULLS LAST,
  (turn.slot=6 AND
     (p.sample_eligible OR (p.report->'gates' @> '[{"code":"LP_BURNED"}]' AND
      p.report->'gates' @> '[{"code":"MINT_CHECKED"}]' AND p.report->'gates' @> '[{"code":"DEPTH_CHECKED"}]'
