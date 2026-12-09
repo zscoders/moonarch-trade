@@ -61,9 +61,6 @@ type SwapSigner struct {
 }
 
 func OpenSwapSigner(keyFile, directory string, limits SwapLimits, venue *PhantomMarket) (*SwapSigner, error) {
-	if venue == nil || limits.MaxBuy <= 0 || limits.DailyBuy < limits.MaxBuy || limits.SlippageBPS < 1 || limits.SlippageBPS > 50 || limits.MaxTransactions < 2 {
-		return nil, ErrPolicy
-	}
 	info, err := os.Stat(keyFile)
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() < 1 || info.Size() > 4096 {
 		return nil, errors.New("signer key requires an owner-only regular file")
@@ -78,9 +75,24 @@ func OpenSwapSigner(keyFile, directory string, limits SwapLimits, venue *Phantom
 	} else {
 		key, err = sol.PrivateKeyFromBase58(strings.TrimSpace(string(rawKey)))
 	}
-	if err != nil || len(key) != ed25519.PrivateKeySize || !ed25519.PrivateKey(key).Equal(ed25519.NewKeyFromSeed(key[:32])) || key.PublicKey().String() != limits.Wallet {
+	if err != nil {
+		return nil, errors.New("invalid signer key")
+	}
+	return openSwapSignerKey(key, directory, limits, venue)
+}
+
+func validSwapLimits(limits SwapLimits) bool {
+	return limits.MaxBuy > 0 && limits.DailyBuy >= limits.MaxBuy && limits.SlippageBPS >= 1 && limits.SlippageBPS <= 50 && limits.MaxTransactions >= 2
+}
+
+func openSwapSignerKey(key sol.PrivateKey, directory string, limits SwapLimits, venue *PhantomMarket) (*SwapSigner, error) {
+	if venue == nil || !validSwapLimits(limits) {
+		return nil, ErrPolicy
+	}
+	if len(key) != ed25519.PrivateKeySize || !ed25519.PrivateKey(key).Equal(ed25519.NewKeyFromSeed(key[:32])) || key.PublicKey().String() != limits.Wallet {
 		return nil, errors.New("signer key does not match the configured wallet")
 	}
+	var err error
 	if err = os.MkdirAll(directory, 0700); err != nil {
 		return nil, err
 	}
@@ -318,7 +330,10 @@ func (s *SwapSigner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == "GET" && r.URL.Path == "/limits" {
-		json.NewEncoder(w).Encode(s.limits)
+		s.mu.Lock()
+		limits := s.limits
+		s.mu.Unlock()
+		json.NewEncoder(w).Encode(limits)
 		return
 	}
 	if r.Method != "POST" {

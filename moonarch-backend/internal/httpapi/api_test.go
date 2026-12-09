@@ -104,7 +104,7 @@ func TestMemberPersonalWallet(t *testing.T) {
 		}
 		if tc.want == 200 {
 			var info map[string]any
-			if err := json.NewDecoder(res.Body).Decode(&info); err != nil || len(info) != 2 || info["mode"] != "PAPER" || info["address"] != "" {
+			if err := json.NewDecoder(res.Body).Decode(&info); err != nil || len(info) != 4 || info["multiWallet"] != false || info["managedWallets"] != nil || info["mode"] != "PAPER" || info["address"] != "" {
 				t.Fatalf("unexpected personal wallet response: %v %v", info, err)
 			}
 		}

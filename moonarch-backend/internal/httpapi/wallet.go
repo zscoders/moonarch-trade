@@ -26,6 +26,8 @@ type walletInput struct {
 	Plan                                 workspace.WalletTradePlan
 	Signed                               []byte
 	Revision                             int64
+	Limits                               execution.SwapLimits
+	Ciphertext                           []byte
 }
 
 func shadowAddress(ctx context.Context, db *sql.DB) (string, error) {
@@ -91,13 +93,26 @@ func walletRoutes(app *fiber.App, s workspace.Store, key, publicOrigin string, v
 		}
 		account := c.Locals("account").(workspace.Account)
 		var signerLimits *execution.SwapLimits
-		signerConfigured := signerErr == nil && signer != nil && signer.Wallet == address
+		var wallets []managedWallet
+		multiWallet := signerErr == nil && signer != nil && signer.Multi
+		if multiWallet {
+			listCtx, done := context.WithTimeout(ctx, time.Second)
+			wallets, err = managedWallets(listCtx, s, signer, account.Subject)
+			done()
+			if err != nil {
+				wallets = nil
+			}
+		}
+		walletSigner := signer.ForWallet(account.Subject, address)
+		signerConfigured := signerErr == nil && walletSigner != nil
 		if signerConfigured {
 			signerContext, cancelSigner := context.WithTimeout(ctx, 500*time.Millisecond)
-			limits, e := signer.Limits(signerContext)
+			limits, e := walletSigner.Limits(signerContext)
 			cancelSigner()
 			if e == nil {
 				signerLimits = &limits
+			} else {
+				signerConfigured = false
 			}
 		}
 		var history []workspace.PhantomFill
@@ -114,9 +129,9 @@ func walletRoutes(app *fiber.App, s workspace.Store, key, publicOrigin string, v
 		}
 		if !account.Operator {
 			if address == "" {
-				return c.JSON(fiber.Map{"mode": c.Query("mode"), "address": address})
+				return c.JSON(fiber.Map{"mode": c.Query("mode"), "address": address, "multiWallet": multiWallet, "managedWallets": wallets})
 			}
-			return c.JSON(fiber.Map{"mode": c.Query("mode"), "address": address, "vaultConfigured": vault != nil, "phantomMainnet": enabled && venueErr == nil, "phantomHistory": history, "tradePlan": plan, "signerConfigured": signerConfigured, "signerLimits": signerLimits})
+			return c.JSON(fiber.Map{"mode": c.Query("mode"), "address": address, "vaultConfigured": vault != nil, "phantomMainnet": enabled && venueErr == nil, "phantomHistory": history, "tradePlan": plan, "signerConfigured": signerConfigured, "signerLimits": signerLimits, "multiWallet": multiWallet, "managedWallets": wallets})
 		}
 		watch, err := shadowAddress(ctx, s.DB)
 		if err != nil {
@@ -161,7 +176,7 @@ CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'PREV
 				depositState = "UNAVAILABLE"
 			}
 		}
-		return c.JSON(fiber.Map{"depositState": depositState, "privateDeposit": deposit, "address": address, "vaultConfigured": vault != nil, "phantomMainnet": enabled && venueErr == nil, "phantomHistory": history, "tradePlan": plan, "signerConfigured": signerConfigured, "signerLimits": signerLimits, "watchAddress": watch, "preview": preview, "localExecutions": recent, "mode": c.Query("mode"), "policy": execution.Version})
+		return c.JSON(fiber.Map{"depositState": depositState, "privateDeposit": deposit, "address": address, "vaultConfigured": vault != nil, "phantomMainnet": enabled && venueErr == nil, "phantomHistory": history, "tradePlan": plan, "signerConfigured": signerConfigured, "signerLimits": signerLimits, "multiWallet": multiWallet, "managedWallets": wallets, "watchAddress": watch, "preview": preview, "localExecutions": recent, "mode": c.Query("mode"), "policy": execution.Version})
 	})
 	group.Post("", func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(c.Context(), 18*time.Second)
@@ -176,6 +191,19 @@ CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'PREV
 			return c.SendStatus(403)
 		}
 		switch v.Action {
+		case "signer-challenge", "signer-enroll":
+			return signerEnrollment(ctx, c, s, signer, v, account.Subject, origin)
+		case "stop-managed-wallet":
+			// A Google session can stop only its own persisted plan, even when
+			// Phantom is disconnected. Starting and policy changes need Phantom.
+			result, err := s.SetPhantomPlan(ctx, account.Subject, v.Address, workspace.WalletTradePlan{}, false)
+			if errors.Is(err, workspace.ErrPlanChanged) {
+				return c.SendStatus(404)
+			}
+			if err != nil {
+				return unavailable(c)
+			}
+			return c.JSON(result)
 		case "vault-controls", "register-vault":
 			return vaultControls(ctx, c, s, v, account, vault, keeperReady)
 		case "start-autonomous", "start-phantom", "stop-phantom", "next-phantom", "accept-phantom":
@@ -203,10 +231,11 @@ CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'PREV
 			case "start-autonomous", "start-phantom", "stop-phantom":
 				v.Plan.Autonomous = v.Action == "start-autonomous"
 				if v.Plan.Autonomous {
-					if signerErr != nil || signer == nil || signer.Wallet != address {
+					walletSigner := signer.ForWallet(account.Subject, address)
+					if signerErr != nil || walletSigner == nil {
 						return c.SendStatus(403)
 					}
-					limits, e := signer.Limits(ctx)
+					limits, e := walletSigner.Limits(ctx)
 					if e != nil {
 						return unavailable(c)
 					}

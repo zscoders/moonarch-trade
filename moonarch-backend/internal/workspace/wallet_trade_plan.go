@@ -31,7 +31,7 @@ func (s Store) WalletTradePlan(ctx context.Context, subject, wallet string) (*Wa
 }
 
 func (s Store) SetPhantomPlan(ctx context.Context, subject, wallet string, p WalletTradePlan, start bool) (WalletTradePlan, error) {
-	if start && ((p.Strategy != paper.Policy && p.Strategy != paper.CandidatePolicy && p.Strategy != paper.SamplePolicy) || p.Budget < 20_000_000 || p.Budget > 50_000_000) {
+	if start && ((p.Strategy != paper.Policy && p.Strategy != paper.CandidatePolicy && p.Strategy != paper.SamplePolicy) || p.Budget < minimumPlanBudget(p.Autonomous) || p.Budget > 50_000_000) {
 		return p, ErrTradePlan
 	}
 	tx, err := s.DB.BeginTx(ctx, nil)
@@ -91,4 +91,11 @@ func (s Store) PhantomHistory(ctx context.Context, subject, wallet string) ([]Ph
 		fills = append(fills, f)
 	}
 	return fills, rows.Err()
+}
+
+func minimumPlanBudget(autonomous bool) int64 {
+	if autonomous {
+		return 1_000_000
+	}
+	return 20_000_000
 }

@@ -8,6 +8,7 @@ import { PhantomBalances } from "./phantom-balances";
 import { Skeleton } from "../ui/skeleton";
 
 import { AutonomousTrading, type SignerLimits } from "./autonomous-trading";
+import { SignerEnrollment } from "./signer-enrollment";
 import { VaultTrading } from "./vault-trading";
 import { PhantomTrading, type SigningWallet, type TradingPlan, type WalletExecution } from "./phantom-trading";
 
@@ -49,6 +50,8 @@ type Info = {
   phantomMainnet?: boolean;
   vaultConfigured?: boolean;
   signerConfigured?: boolean;
+  multiWallet?: boolean;
+  managedWallets?: { address: string; limits: SignerLimits; plan?: TradingPlan | null }[] | null;
   signerLimits?: SignerLimits | null;
   tradePlan?: TradingPlan;
   phantomHistory?: WalletExecution[];
@@ -69,7 +72,7 @@ async function request(mode: Mode, payload?: Record<string, unknown>) {
       res.status === 401
         ? "Login proof expired or was rejected. Connect again."
          : res.status === 409 ? "Trading settings changed or the quote expired. Restart to use the latest settings."
-        : res.status === 422 ? "The route did not pass the wallet limits. Trading paused."
+        : res.status === 422 ? "The signer rejected this request. Check the key, limits and wallet ownership, then try again."
         : "Wallet service unavailable. Try again.",
     );
   return res.json();
@@ -190,6 +193,24 @@ export function Wallet({ mode }: { mode: Mode }) {
           <Note>Preview address only. Keep funds in your own wallet.</Note>
         </Card>}
       </div>
+      {data.multiWallet && <Card>
+        <CardHeader title="Your 24/7 wallets" />
+        <Note>Connect each Phantom account once to register it. Switching accounts or disconnecting does not stop an enabled bot. Select a wallet in Phantom and reconnect to start it or change its limits.</Note>
+        {data.managedWallets === null ? <Note>Wallet list unavailable. Retrying automatically.</Note> : !data.managedWallets?.length ? <Note>No wallets registered yet.</Note> : <ul>{data.managedWallets.map(wallet => <li key={wallet.address}>
+          <p className="wallet-address">{wallet.address}</p>
+          <p>{wallet.plan?.enabled ? "RUNNING" : "STOPPED"} · {wallet.limits.dailyBuyUsdcAtoms / 1e6} USDC / 24h · {wallet.limits.slippageBps / 100}% slippage</p>
+          {wallet.plan?.workerCheckedAt && <p>Last checked {new Date(wallet.plan.workerCheckedAt).toLocaleString()}</p>}
+          {wallet.plan?.enabled && <Button disabled={busy} onClick={async () => {
+            setBusy(true);
+            try { await request(mode, { action: "stop-managed-wallet", address: wallet.address }); refresh(n => n + 1); }
+            catch (error) { setMessage(error instanceof Error ? error.message : "Could not stop wallet."); }
+            finally { setBusy(false); }
+          }}>Stop this wallet</Button>}
+        </li>)}</ul>}
+      </Card>}
+      {data?.mode === mode && data.address && data.multiWallet && <SignerEnrollment
+        key={"enrollment" + data.address + JSON.stringify(data.signerLimits)} address={data.address}
+        limits={data.signerLimits} provider={provider} request={payload => request(mode, payload)} onSaved={() => refresh(n => n + 1)} />}
       {data?.mode === mode && data.address && (
         <PhantomBalances key={mode + data.address} mode={mode} address={data.address} />
       )}

@@ -26,7 +26,7 @@ export function AutonomousTrading({ address, limits, plan, history, request }: P
   const current = saved && saved.revision > (plan?.revision ?? 0) ? saved : plan;
   const running = !!current?.enabled;
   const [strategy, setStrategy] = useState(plan?.strategy ?? paperStrategies[0]);
-  const [budget, setBudget] = useState(String((plan?.budgetUsdcAtoms ?? 20_000_000) / 1e6));
+  const [budget, setBudget] = useState(String((plan?.budgetUsdcAtoms ?? Math.min(20_000_000, limits?.dailyBuyUsdcAtoms ?? 20_000_000)) / 1e6));
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const maxBudget = Math.min(50, (limits?.dailyBuyUsdcAtoms ?? 0) / 1e6);
@@ -52,8 +52,8 @@ export function AutonomousTrading({ address, limits, plan, history, request }: P
     <Note>The server monitors entries and exits while your browser is closed. Swap proceeds return to this wallet. Reconnect Phantom to change settings after your login expires.</Note>
     {limits ? <Note>BUY up to {limits.maxBuyUsdcAtoms / 1e6} USDC per order. Signer limit {limits.dailyBuyUsdcAtoms / 1e6} USDC per rolling 24 hours. Maximum slippage {limits.slippageBps / 100}%. SOL pays network fees and token account rent.</Note> : <Note>The isolated signer is unavailable. New trades require a reachable signer.</Note>}
     <Field>Strategy<Select value={strategy} disabled={running || busy} onChange={e => setStrategy(e.target.value)}>{paperStrategies.map(s => <option key={s} value={s}>{strategyName(s)}</option>)}</Select></Field>
-    <Field>Rolling 24-hour buy limit (USDC)<Input type="number" min={20} max={maxBudget} step="0.01" value={budget} disabled={running || busy} onChange={e => setBudget(e.target.value)} /></Field>
-    <Button disabled={busy || (!running && (!limits || !Number.isFinite(Number(budget)) || Number(budget) < 20 || Number(budget) > maxBudget))} onClick={() => void change()}>{running ? "Stop autonomous trading" : "Start autonomous trading"}</Button>
+    <Field>Rolling 24-hour buy limit (USDC)<Input type="number" min={1} max={maxBudget} step="0.01" value={budget} disabled={running || busy} onChange={e => setBudget(e.target.value)} /></Field>
+    <Button disabled={busy || (!running && (!limits || !Number.isFinite(Number(budget)) || Number(budget) < 1 || Number(budget) > maxBudget))} onClick={() => void change()}>{running ? "Stop autonomous trading" : "Start autonomous trading"}</Button>
     {running && status && <p>Worker · {status}{current?.workerCheckedAt && <> · Last checked {new Date(current.workerCheckedAt).toLocaleString()}</>}</p>}
     {message && <p role="status">{message}</p>}
     {!!history?.length && <ul>{history.map((fill, index) => <li key={fill.Signature || fill.At + index}>{fill.Side} · {fill.State} · {fill.Mint.slice(0, 8)}… {fill.Signature && <a href={`https://explorer.solana.com/tx/${fill.Signature}`} target="_blank" rel="noreferrer">View transaction</a>}</li>)}</ul>}

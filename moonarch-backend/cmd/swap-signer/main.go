@@ -18,23 +18,34 @@ import (
 )
 
 func run() error {
-	raw, err := os.ReadFile(os.Getenv("MOONARCH_SIGNER_POLICY_FILE"))
-	if err != nil {
-		return errors.New("signer policy file unavailable")
-	}
-	var limits execution.SwapLimits
-	if err = json.Unmarshal(raw, &limits); err != nil {
-		return errors.New("invalid signer policy")
-	}
 	venue, err := execution.NewPhantomMarket(os.Getenv("JUPITER_API_KEY"), os.Getenv("MOONARCH_SOLANA_RPC_URL"))
 	if err != nil {
 		return err
 	}
-	signer, err := execution.OpenSwapSigner(os.Getenv("MOONARCH_SIGNER_KEY_FILE"), os.Getenv("MOONARCH_SIGNER_STATE_DIR"), limits, venue)
-	if err != nil {
-		return err
+	var handler http.Handler
+	if os.Getenv("MOONARCH_SIGNER_MULTI") == "true" {
+		registry, e := execution.OpenSwapRegistry(filepath.Join(os.Getenv("MOONARCH_SIGNER_STATE_DIR"), "wallets"), os.Getenv("MOONARCH_PUBLIC_ORIGIN"), venue)
+		if e != nil {
+			return e
+		}
+		defer registry.Close()
+		handler = registry
+	} else {
+		raw, e := os.ReadFile(os.Getenv("MOONARCH_SIGNER_POLICY_FILE"))
+		if e != nil {
+			return errors.New("signer policy file unavailable")
+		}
+		var limits execution.SwapLimits
+		if json.Unmarshal(raw, &limits) != nil {
+			return errors.New("invalid signer policy")
+		}
+		signer, e := execution.OpenSwapSigner(os.Getenv("MOONARCH_SIGNER_KEY_FILE"), os.Getenv("MOONARCH_SIGNER_STATE_DIR"), limits, venue)
+		if e != nil {
+			return e
+		}
+		defer signer.Close()
+		handler = signer
 	}
-	defer signer.Close()
 	socket := os.Getenv("MOONARCH_SWAP_SIGNER_SOCKET")
 	if !filepath.IsAbs(socket) {
 		return errors.New("absolute Unix socket path required")
@@ -61,12 +72,12 @@ func run() error {
 	if err = os.Chmod(socket, 0600); err != nil {
 		return err
 	}
-	server := &http.Server{Handler: signer, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 4096}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 4096}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	done := make(chan error, 1)
 	go func() { done <- server.Serve(listener) }()
-	slog.Info("isolated swap signer ready", "wallet", limits.Wallet, "maxBuyUsdcAtoms", limits.MaxBuy, "dailyBuyUsdcAtoms", limits.DailyBuy, "slippageBps", limits.SlippageBPS)
+	slog.Info("isolated swap signer ready", "multiWallet", os.Getenv("MOONARCH_SIGNER_MULTI") == "true")
 	select {
 	case err = <-done:
 		return err
@@ -83,6 +94,12 @@ func check() error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
+	if client.Multi {
+		if err := client.Health(ctx); err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(map[string]bool{"multiWallet": true})
+	}
 	limits, err := client.Limits(ctx)
 	if err != nil {
 		return err

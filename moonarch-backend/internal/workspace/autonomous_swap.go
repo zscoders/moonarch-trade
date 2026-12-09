@@ -6,6 +6,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"moonarch-backend/internal/execution"
@@ -97,17 +98,70 @@ func (s Store) AutonomousSwapOnce(ctx context.Context, wallet string, q Quoter, 
 func (s Store) RunAutonomousSwaps(ctx context.Context, signer *execution.SwapClient, q Quoter, venue PhantomVenue) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
+	var group sync.WaitGroup
+	defer group.Wait()
+	var mu sync.Mutex
+	inFlight := map[string]bool{}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-		cycle, cancel := context.WithTimeout(ctx, 25*time.Second)
-		err := s.AutonomousSwapOnce(cycle, signer.Wallet, q, signer, venue)
-		cancel()
-		if err != nil && ctx.Err() == nil {
-			slog.Warn("Autonomous swap deferred", "error", err)
+		// Oldest checked first. Four independent slots prevent one failing wallet
+		// from blocking all other owners while bounding RPC and database load.
+		rows, err := s.DB.QueryContext(ctx, `SELECT google_subject,wallet FROM wallet_trade_plans WHERE autonomous AND enabled ORDER BY worker_checked_at NULLS FIRST,wallet LIMIT 100`)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("Autonomous wallet list unavailable")
+			}
+			continue
+		}
+		type target struct{ owner, wallet string }
+		var targets []target
+		for rows.Next() {
+			var t target
+			if err = rows.Scan(&t.owner, &t.wallet); err != nil {
+				break
+			}
+			targets = append(targets, t)
+		}
+		if err == nil {
+			err = rows.Err()
+		}
+		rows.Close()
+		if err != nil {
+			continue
+		}
+		for _, t := range targets {
+			if ctx.Err() != nil {
+				return
+			}
+			client := signer.ForWallet(t.owner, t.wallet)
+			if client == nil {
+				continue
+			}
+			mu.Lock()
+			if len(inFlight) >= 4 {
+				mu.Unlock()
+				break
+			}
+			if inFlight[t.wallet] {
+				mu.Unlock()
+				continue
+			}
+			inFlight[t.wallet] = true
+			mu.Unlock()
+			group.Add(1)
+			go func() {
+				defer group.Done()
+				defer func() { mu.Lock(); delete(inFlight, t.wallet); mu.Unlock() }()
+				cycle, cancel := context.WithTimeout(ctx, 25*time.Second)
+				defer cancel()
+				if err := s.AutonomousSwapOnce(cycle, t.wallet, q, client, venue); err != nil && ctx.Err() == nil {
+					slog.Warn("Autonomous swap deferred", "wallet", t.wallet, "error", err)
+				}
+			}()
 		}
 	}
 }

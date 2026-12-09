@@ -201,3 +201,60 @@ Retain both PostgreSQL and the private `signer-state` volume across restarts and
 This isolation limits the API worker's signing interface. A host administrator or an attacker controlling the signer can still control the wallet key. Allowed swaps can also lose money through malicious tokens or manipulated pools. The configured amount and slippage limits bound permitted requests but do not guarantee execution quality or profit. The signer supports one configured wallet per deployment.
 
 Verification uses synthetic keys and private database schemas. `go test -race ./internal/execution` checks recipient restrictions, signer policy and durable signature recovery. With `MOONARCH_TEST_DATABASE_URL` pointing to a disposable PostgreSQL instance, `go test -race -count=1 -run 'TestAutonomousSwapRecoveryAndStop|TestPhantomDirectTrading' ./internal/workspace` exercises BUY, lost signing response, restart, SELL, session independence and stop behavior.
+
+### Multi-user Phantom signers
+
+The `autonomous` Compose profile supports self-service registration of up to 10
+wallets per Google account and 1,000 wallets per signer instance. Enable it from
+the current CI/CD release on the host, without supplying any private key:
+
+```sh
+sudo python3 ~/moonarch-foundation/current/install-signer.py --multi-wallet
+```
+
+This sets `MOONARCH_SIGNER_MULTI=true`, enables the socket client and starts the
+signer. The helper refuses to overwrite an existing single-wallet key. Existing
+single-wallet deployments stay in their original mode until an explicit migration
+preserves their journal. Never remove a journal to migrate or reset limits.
+
+Users sign in with Google, connect a Phantom account, and use **Set up this wallet
+for 24/7 trading** on Wallet. They enter only that account's exported Solana private
+key, choose limits and sign a separate policy approval in Phantom. Switching
+Phantom accounts allows registration of another wallet. Registration alone does
+not start trading; **Start autonomous trading** persists the user's consent. The
+wallet list shows all wallets owned by that account and permits stopping each bot
+without an active Phantom session. Disconnecting Phantom does not stop bots.
+
+The browser uses Web Crypto RSA-OAEP/SHA-256 with a one-time challenge label. Only
+ciphertext traverses the application API. The signer checks the wallet's Ed25519
+approval, account binding, expiry, nonce and key/address match. The approval binds
+origin, owner, wallet, limits and encryption-key fingerprint. Policies cannot be
+changed by a worker request without a fresh Phantom signature. Keys are stored as
+ciphertext in the signer-only state volume; the wrapping private key also lives
+in that volume with mode 0600. The API container mounts only the Unix socket.
+Each wallet has a separate locked journal. Limit changes preserve spent allowance
+and invalidate unsigned prepared transactions. Registry publication is atomic.
+
+This is custodial signing with application-enforced swap restrictions. A compromised
+signer container or host administrator can access wallet keys, including multiple
+users' keys. Browser encryption does not protect against malicious frontend code.
+It is not an on-chain guarantee against withdrawals. There is no custom vault,
+key-export API, arbitrary signing API or withdrawal endpoint. The current strategies
+buy 1 USDC per entry. User daily limits range from 1 to 50 USDC; slippage is capped
+at 50 bps; transaction limits range from 2 to 1,000 per rolling 24 hours. Failed
+signed attempts still consume allowance. Lowering transaction limits can delay
+exits until allowance renews. Stopping leaves existing positions in the wallet and
+already signed transactions may settle.
+
+Back up the entire signer-state volume together, including `wallets/enrollment-key.der`,
+all wallet configurations and their journals. Database-only backups do not include
+these keys. Protect that backup like the wallets themselves. Never regenerate a
+missing wrapping key or restore stale journals to resume trading. The signer fails
+closed if a registered wallet journal is missing or invalid. Host/root isolation,
+secure backups and a production custody review remain operational responsibilities.
+
+The worker schedules up to four wallets concurrently, prioritizes least recently
+checked plans and retains PostgreSQL advisory locks per wallet across API replicas.
+One wallet's signer limit or failed swap does not consume another wallet's allowance.
+Tests cover owner-bound enrollment, wrong key/address, replay/expiry, cross-wallet
+signing, policy changes, restart recovery and independent buy/sell/stop cycles.

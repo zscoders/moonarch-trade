@@ -31,6 +31,7 @@ services:
       MOONARCH_LISTEN: 0.0.0.0:8180
       MOONARCH_SWAP_SIGNER_SOCKET: ${MOONARCH_SWAP_SIGNER_SOCKET:-}
       MOONARCH_SWAP_WALLET: ${MOONARCH_SWAP_WALLET:-}
+      MOONARCH_SIGNER_MULTI: ${MOONARCH_SIGNER_MULTI:-false}
       MOONARCH_LIVE_ENABLED: "false"
       MOONARCH_PHANTOM_MAINNET_ENABLED: ${MOONARCH_PHANTOM_MAINNET_ENABLED:-false}
       MOONARCH_VAULT_ENABLED: ${MOONARCH_VAULT_ENABLED:-false}
@@ -63,6 +64,9 @@ services:
     networks: [signer-egress]
     environment:
       MOONARCH_SWAP_SIGNER_SOCKET: /run/moonarch-signer/signer.sock
+      MOONARCH_SWAP_WALLET: ${MOONARCH_SWAP_WALLET:-}
+      MOONARCH_SIGNER_MULTI: ${MOONARCH_SIGNER_MULTI:-false}
+      MOONARCH_PUBLIC_ORIGIN: ${PUBLIC_URL:?Missing release public origin}
       MOONARCH_SIGNER_KEY_FILE: /run/signer-private/wallet.json
       MOONARCH_SIGNER_POLICY_FILE: /run/signer-private/policy.json
       MOONARCH_SIGNER_STATE_DIR: /var/lib/moonarch-signer-state
@@ -72,6 +76,12 @@ services:
       - ${MOONARCH_SIGNER_DIRECTORY:-../../swap-signer}:/run/signer-private:ro
       - signer-state:/var/lib/moonarch-signer-state
       - signer-socket:/run/moonarch-signer
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/swap-signer", "check"]
+      interval: 10s
+      timeout: 6s
+      retries: 6
+      start_period: 10s
   research:
     image: ${RESEARCH_IMAGE:?Missing release research image}
     restart: unless-stopped

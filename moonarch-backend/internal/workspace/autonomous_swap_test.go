@@ -94,3 +94,62 @@ func TestAutonomousSwapRecoveryAndStop(t *testing.T) {
 		t.Fatal("signed new order after stop")
 	}
 }
+
+func TestAutonomousMultipleOwnersAndWallets(t *testing.T) {
+	ctx, open := testSchema(t)
+	s := Store{open()}
+	defer s.DB.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, owner := range []string{"alice", "bob"} {
+		check(s.CreateOperatorSession(ctx, "session-"+owner, owner, owner+"@example.com", time.Now().Add(time.Hour), false))
+	}
+	SeedPaperCandidate(t, s, ctx)
+	wallets := []*sol.Wallet{sol.NewWallet(), sol.NewWallet(), sol.NewWallet()}
+	owners := []string{"alice", "alice", "bob"}
+	signers := make([]*autonomousSignerTest, 3)
+	venues := make([]*phantomVenueTest, 3)
+	for i, wallet := range wallets {
+		plan := WalletTradePlan{Strategy: paper.Policy, Budget: int64(i+1) * 1_000_000, Autonomous: true}
+		_, err := s.SetPhantomPlan(ctx, owners[i], wallet.PublicKey().String(), plan, true)
+		check(err)
+		signers[i] = &autonomousSignerTest{wallet: wallet, signatures: map[string][]byte{}}
+		venues[i] = &phantomVenueTest{}
+		check(s.AutonomousSwapOnce(ctx, wallet.PublicKey().String(), CycleQuote{}, signers[i], venues[i]))
+		check(s.SettleNextPhantom(ctx, venues[i]))
+	}
+	for i, wallet := range wallets {
+		history, err := s.PhantomHistory(ctx, owners[i], wallet.PublicKey().String())
+		check(err)
+		if len(history) != 1 || history[0].State != "FILLED" || len(signers[i].signatures) != 1 {
+			t.Fatal("wallet did not independently trade", i, history)
+		}
+	}
+	address := wallets[0].PublicKey().String()
+	if _, err := s.SetPhantomPlan(ctx, "bob", address, WalletTradePlan{}, false); !errors.Is(err, ErrPlanChanged) {
+		t.Fatal("another owner stopped wallet", err)
+	}
+	if plan, err := s.WalletTradePlan(ctx, "bob", address); err != nil || plan != nil {
+		t.Fatal("plan leaked to another owner", err)
+	}
+	if history, err := s.PhantomHistory(ctx, "bob", address); err != nil || len(history) != 0 {
+		t.Fatal("history leaked to another owner", err)
+	}
+	_, err := s.SetPhantomPlan(ctx, "alice", address, WalletTradePlan{}, false)
+	check(err)
+	check(s.AutonomousSwapOnce(ctx, address, CycleQuote{positive: true}, signers[0], venues[0]))
+	if len(signers[0].signatures) != 1 {
+		t.Fatal("stopped wallet signed")
+	}
+	for _, i := range []int{1, 2} {
+		check(s.AutonomousSwapOnce(ctx, wallets[i].PublicKey().String(), CycleQuote{positive: true}, signers[i], venues[i]))
+		check(s.SettleNextPhantom(ctx, venues[i]))
+		if len(signers[i].signatures) != 2 {
+			t.Fatal("stopping one wallet stopped another", i)
+		}
+	}
+}
