@@ -22,6 +22,7 @@ jobs:
       web: ${{ steps.images.outputs.web }}
       research: ${{ steps.images.outputs.research }}
       db: ${{ steps.images.outputs.db }}
+      caddy: ${{ steps.images.outputs.caddy }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -50,10 +51,14 @@ jobs:
           done
           docker pull postgres:17-alpine
           docker image inspect --format 'db={{index .RepoDigests 0}}' postgres:17-alpine >> "$GITHUB_OUTPUT"
+          docker pull caddy:2-alpine
+          docker image inspect --format 'caddy={{index .RepoDigests 0}}' caddy:2-alpine >> "$GITHUB_OUTPUT"
   deploy:
     needs: publish
     runs-on: ubuntu-24.04
-    environment: production
+    environment:
+      name: production
+      url: ${{ steps.origin.outputs.url }}
     concurrency:
       group: production-vps
       cancel-in-progress: false
@@ -65,8 +70,24 @@ jobs:
       WEB_IMAGE: ${{ needs.publish.outputs.web }}
       RESEARCH_IMAGE: ${{ needs.publish.outputs.research }}
       DB_IMAGE: ${{ needs.publish.outputs.db }}
+      CADDY_IMAGE: ${{ needs.publish.outputs.caddy }}
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve production HTTPS origin
+        id: origin
+        env:
+          CONFIGURED_URL: ${{ vars.PUBLIC_URL || secrets.PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          host=${CONFIGURED_URL%/}
+          host=${host#https://}
+          dns_name='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'
+          if [[ ! "$host" =~ $dns_name || ${#host} -gt 253 ]]; then
+            echo "::error::Set PUBLIC_URL to the production hostname or its HTTPS origin."
+            exit 1
+          fi
+          echo "PUBLIC_URL=https://$host" >> "$GITHUB_ENV"
+          echo "url=https://$host" >> "$GITHUB_OUTPUT"
       - name: Validate production Compose
         env:
           POSTGRES_PASSWORD: validation-only
@@ -102,5 +123,6 @@ jobs:
           [[ "$upload" =~ ^incoming\.[[:alnum:]]{8}$ ]]
           release="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           printf 'API_IMAGE=%s\nWEB_IMAGE=%s\nRESEARCH_IMAGE=%s\nDB_IMAGE=%s\n' "$API_IMAGE" "$WEB_IMAGE" "$RESEARCH_IMAGE" "$DB_IMAGE" > "$RUNNER_TEMP/images.env"
+          printf 'CADDY_IMAGE=%s\nPUBLIC_URL=%s\n' "$CADDY_IMAGE" "$PUBLIC_URL" >> "$RUNNER_TEMP/images.env"
           scp "${opts[@]}" -P "$VPS_PORT" deploy/compose.yaml deploy/activate.sh "$RUNNER_TEMP/images.env" "${server}:moonarch-foundation/$upload/"
           printf '%s' "$GH_TOKEN" | ssh "${opts[@]}" -p "$VPS_PORT" "$server" "bash 'moonarch-foundation/$upload/activate.sh' '$upload' '$release' '$GITHUB_ACTOR'"

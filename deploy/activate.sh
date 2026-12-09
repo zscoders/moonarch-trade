@@ -62,12 +62,35 @@ stack() {
   shift
   "${docker_cli[@]}" compose -p moonarch-production --env-file "$settings" --env-file "$directory/images.env" -f "$directory/compose.yaml" "$@"
 }
+public_session() {
+  local origin
+  origin=$(sed -n 's/^PUBLIC_URL=//p' "$1/images.env")
+  # Allow time for Caddy to obtain the first certificate and verify the Cloudflare route.
+  curl -fsS --retry 18 --retry-all-errors --retry-delay 5 --retry-max-time 120 \
+    --connect-timeout 5 --max-time 10 "$origin/api/auth/session" -o "$DOCKER_CONFIG/session.json" &&
+    python3 - "$origin" "$DOCKER_CONFIG/session.json" <<'PY'
+import json
+import sys
+
+with open(sys.argv[2]) as stream:
+    session = json.load(stream)
+configured = session.get("configured")
+if session.get("authenticated") is not False or not isinstance(configured, bool):
+    sys.exit("Expected an anonymous Moonarch session")
+if configured and session.get("loginURL") != sys.argv[1] + "/api/auth/google":
+    sys.exit("Unexpected Google login origin")
+PY
+}
 healthy() {
   # Initialize the API-owned control volume before the read-only web mount.
   stack "$1" up -d --wait --wait-timeout 180 db api &&
     stack "$1" up -d --wait --wait-timeout 180 &&
     curl -fsS --max-time 10 http://127.0.0.1:8180/readyz >/dev/null &&
-    curl -fsS --max-time 10 http://127.0.0.1:3100/api/auth/session >/dev/null
+    curl -fsS --max-time 10 http://127.0.0.1:3100/api/auth/session >/dev/null || return 1
+  # A rollback can select a release that predates public ingress.
+  if grep -q '^PUBLIC_URL=' "$1/images.env"; then
+    public_session "$1"
+  fi
 }
 stack "$target" config --quiet
 previous_operator=''
@@ -92,6 +115,8 @@ stack "$target" exec -T db pg_dump -U moonarch -d moonarch -Fc > "$backup.partia
 stack "$target" exec -T db pg_restore --list < "$backup.partial" >/dev/null
 mv "$backup.partial" "$backup"
 if ! healthy "$target" || ! preserve_operator; then
+  # A pre-domain release has no ingress service to replace the failed one.
+  stack "$target" rm --stop --force ingress
   if [[ -f "$previous/images.env" ]]; then
     echo "Release failed. Reapplying previous images using the existing database." >&2
     healthy "$previous" || { echo "Rollback health check failed. Backup: $backup" >&2; exit 1; }

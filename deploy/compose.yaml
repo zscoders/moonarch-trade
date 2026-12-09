@@ -27,7 +27,7 @@ services:
       MOONARCH_CONTROL_TOKEN_FILE: /var/lib/moonarch-control/key
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      MOONARCH_PUBLIC_ORIGIN: ${MOONARCH_PUBLIC_ORIGIN:-http://localhost:3100}
+      MOONARCH_PUBLIC_ORIGIN: ${PUBLIC_URL:?Missing release public origin}
       MOONARCH_LISTEN: 0.0.0.0:8180
       MOONARCH_LIVE_ENABLED: "false"
       HELIUS_API_KEY: ${HELIUS_API_KEY:-}
@@ -72,7 +72,7 @@ services:
     volumes: [control:/var/lib/moonarch-control:ro]
     networks: [terminal]
     environment:
-      MOONARCH_PUBLIC_ORIGIN: ${MOONARCH_PUBLIC_ORIGIN:-http://localhost:3100}
+      MOONARCH_PUBLIC_ORIGIN: ${PUBLIC_URL:?Missing release public origin}
       MOONARCH_API_URL: http://api:8180
       MOONARCH_CONTROL_TOKEN_FILE: /var/lib/moonarch-control/key
     ports: ["127.0.0.1:3100:3000"]
@@ -81,9 +81,20 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
+  ingress:
+    image: ${CADDY_IMAGE:?Missing release Caddy image}
+    restart: unless-stopped
+    depends_on:
+      web: {condition: service_healthy}
+    command: ["caddy", "reverse-proxy", "--from", "${PUBLIC_URL:?}", "--to", "web:3000"]
+    networks: [terminal]
+    ports: ["80:80", "443:443"]
+    volumes: [caddy_data:/data, caddy_config:/config]
 networks:
   storage: {internal: true}
   terminal: {}
 volumes:
   pgdata: {}
   control: {}
+  caddy_data: {}
+  caddy_config: {}

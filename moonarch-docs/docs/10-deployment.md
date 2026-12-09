@@ -22,7 +22,7 @@ Use the existing server allocation for this release. Profile and tune on that ha
 
 ## GitHub Actions deployment
 
-The root workflow **Release Moonarch** tests the selected main commit, builds the API, research and web images for Linux amd64, and publishes them to GHCR. The VPS pulls the exact image digests from the release. PostgreSQL 17 is pinned to the digest selected for that release. The production Compose project has its own persistent database and control volumes. The API and terminal listen on loopback. Use an SSH tunnel to access this terminal, or put an authenticated TLS gateway in front of it.
+The root workflow **Release Moonarch** tests the selected main commit, builds the API, research and web images for Linux amd64, and publishes them to GHCR. The VPS pulls the exact image digests from the release, including PostgreSQL 17 and Caddy 2. Caddy accepts public traffic on TCP ports 80 and 443 and proxies HTTPS requests to the terminal. The API and terminal retain their loopback bindings for diagnostics. Compose persists the database, control token and Caddy certificate state across releases.
 
 ### One-time VPS setup
 
@@ -45,12 +45,16 @@ The Google configuration check is available in API images built with the home-di
 
 ### GitHub settings and release
 
+Set `PUBLIC_URL` in the GitHub `production` environment to `https://moonarchtrade.aquera.xyz`. The workflow also accepts the hostname alone or a trailing slash. Each release supplies the resulting HTTPS origin to Caddy, the API and the terminal. Register `https://moonarchtrade.aquera.xyz/api/auth/google/callback` as an authorized redirect URI on the Google Web application client.
+
+Point the Cloudflare DNS record to the Moonarch VPS, allow inbound TCP 80 and 443 and use **Full (strict)** TLS with proxying enabled. Caddy needs the HTTP ACME challenge path to reach port 80 when obtaining its first certificate. If a Cloudflare redirect or rule prevents issuance, temporarily switch the record to DNS only until Caddy obtains the certificate.
+
 Create the GitHub Environment `production` with a main branch restriction. Set the environment secret `VPS_PASSWORD` to the deploy user's SSH password. The workflow defaults to `ubuntu@43.173.38.125:22`. Its OpenSSH client verifies the VPS Ed25519 public key recorded in `deploy/ssh_known_hosts` before sending credentials. The key was matched against the operator's VPS console. To rotate the host key, verify the new public key in the provider console and update the tracked entry. If the VPS address, port or user changes, set the corresponding environment variables `VPS_HOST`, `VPS_PORT` or `VPS_USER`. For a nonstandard port use `[host]:port` in the host entry. Configure the repository to allow the publish job to write its GHCR packages and the deploy job to read them. Application credentials live on the VPS. The registry login uses the short-lived job token.
 
 Each push to `main` runs backend and frontend CI. When both pass, the workflow publishes images and deploys the commit to the production VPS. A queued push that has been superseded skips activation. GitHub applies any configured production environment approvals before deployment. To trigger a manual release, select **Actions → Release Moonarch → Run workflow** on `main`.
 
 ### Health and recovery
 
-Each deployment takes a PostgreSQL custom-format backup under `~/moonarch-foundation/backups`, checks its table of contents, and waits for Compose health, API readiness and the terminal scanner proxy before switching `~/moonarch-foundation/current`. On a failed upgrade the activation script starts the previous release against the existing database. Keep migrations compatible with the previous application release. Database restoration is a separate operator decision. On a failed first release the script stops the applications and preserves PostgreSQL and the backup. Include the backups in the VPS retention and off-host backup policy.
+Each deployment takes a PostgreSQL custom-format backup under `~/moonarch-foundation/backups`, checks its table of contents, and waits for Compose health and API readiness. Before switching `~/moonarch-foundation/current`, it requests `/api/auth/session` over the public HTTPS origin and verifies the anonymous session response and the Google login URL when configured. On a failed upgrade the activation script starts the previous release against the existing database. Keep migrations compatible with the previous application release. Database restoration is a separate operator decision. On a failed first release the script stops the applications and preserves PostgreSQL and the backup. Include the backups in the VPS retention and off-host backup policy.
 
-For operator access run `ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:13100:127.0.0.1:3100 ubuntu@43.173.38.125` from the laptop and open `http://localhost:13100/login`. Set `MOONARCH_PUBLIC_ORIGIN=http://localhost:13100` and register `http://localhost:13100/api/auth/google/callback` on the Google Web application client for this tunnel. The production database has no published port.
+Open the [production terminal](https://moonarchtrade.aquera.xyz/login) to sign in. For local diagnostics on the VPS, check `http://127.0.0.1:3100/api/auth/session` and `http://127.0.0.1:8180/readyz`. The production database has no published port.
