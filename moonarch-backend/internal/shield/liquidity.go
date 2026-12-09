@@ -6,7 +6,9 @@ const SmallCapLiquidityFloor = 20_000
 const TargetCapMin = 100_000
 const TargetCapMax = 50_000_000
 
-func UsesCapBands(rule string) bool { return rule == CapBandVersion || rule == Version }
+func UsesCapBands(rule string) bool { return rule == CapBandVersion || usesFundedDepth(rule) }
+
+func usesFundedDepth(rule string) bool { return rule == FundedDepthVersion || rule == Version }
 
 func InTargetCapRange(cap *float64) bool {
 	return cap != nil && *cap >= TargetCapMin && *cap <= TargetCapMax

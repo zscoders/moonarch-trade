@@ -93,7 +93,11 @@ func activityChecks(r *Report, p PoolState, t *Trace) {
 	}
 	seen, risk := false, false
 	for _, ix := range all {
-		if ix.ProgramID != PumpSwap || len(ix.Accounts) < 9 || ix.Accounts[0] != r.Pool || ix.Accounts[3] != p.Base || ix.Accounts[4] != p.Quote {
+		baseMint, quoteMint := 3, 4
+		if p.reversed {
+			baseMint, quoteMint = quoteMint, baseMint
+		}
+		if ix.ProgramID != PumpSwap || len(ix.Accounts) < 9 || ix.Accounts[0] != r.Pool || ix.Accounts[baseMint] != p.Base || ix.Accounts[quoteMint] != p.Quote {
 			continue
 		}
 		kind := instructionKind(ix.Data)
@@ -104,7 +108,13 @@ func activityChecks(r *Report, p PoolState, t *Trace) {
 		if kind == "withdraw" {
 			a, b = 9, 10
 		}
-		if len(ix.Accounts) <= b || ix.Accounts[a] != p.BaseVault || ix.Accounts[b] != p.QuoteVault || !b0 || !b1 || !q0 || !q1 {
+		if len(ix.Accounts) <= b {
+			continue
+		}
+		if p.reversed {
+			a, b = b, a
+		}
+		if ix.Accounts[a] != p.BaseVault || ix.Accounts[b] != p.QuoteVault || !b0 || !b1 || !q0 || !q1 {
 			continue
 		}
 		seen = true
@@ -112,7 +122,11 @@ func activityChecks(r *Report, p PoolState, t *Trace) {
 			risk = true
 			r.gate("Pool", "RISK", "RESERVE_WITHDRAWAL", "A finalized withdrawal coincided with a drop of at least half in both vault balances.")
 		}
-		if strings.HasPrefix(kind, "sell") && ix.Accounts[1] == p.Creator && base1 > base0 && quote1 < quote0 {
+		soldToken := strings.HasPrefix(kind, "sell")
+		if p.reversed {
+			soldToken = strings.HasPrefix(kind, "buy")
+		}
+		if soldToken && ix.Accounts[1] == p.Creator && base1 > base0 && quote1 < quote0 {
 			risk = true
 			r.gate("Wallets", "RISK", "CREATOR_SELL", "The disclosed creator sold in the sampled swap and the pool paid out quote reserves.")
 		}
@@ -150,13 +164,20 @@ func SampleSwap(t *Trace, pool, base, quote string) (WalletSwap, bool) {
 		if kind == "" {
 			continue
 		}
-		if out.Wallet != "" || (!buy && !strings.HasPrefix(kind, "sell")) || ix.Accounts[3] != base || ix.Accounts[4] != quote || !ValidKey(ix.Accounts[1]) {
+		if out.Wallet != "" || (!buy && !strings.HasPrefix(kind, "sell")) || !ValidKey(ix.Accounts[1]) || base == quote {
 			return WalletSwap{}, false
 		}
-		b0, ok0 := balanceAt(t, t.Meta.PreTokenBalances, ix.Accounts[5], base)
-		b1, ok1 := balanceAt(t, t.Meta.PostTokenBalances, ix.Accounts[5], base)
-		q0, ok2 := balanceAt(t, t.Meta.PreTokenBalances, ix.Accounts[6], quote)
-		q1, ok3 := balanceAt(t, t.Meta.PostTokenBalances, ix.Accounts[6], quote)
+		baseUser, quoteUser := 5, 6
+		if ix.Accounts[3] == quote && ix.Accounts[4] == base {
+			baseUser, quoteUser = quoteUser, baseUser
+			buy = !buy
+		} else if ix.Accounts[3] != base || ix.Accounts[4] != quote {
+			return WalletSwap{}, false
+		}
+		b0, ok0 := balanceAt(t, t.Meta.PreTokenBalances, ix.Accounts[baseUser], base)
+		b1, ok1 := balanceAt(t, t.Meta.PostTokenBalances, ix.Accounts[baseUser], base)
+		q0, ok2 := balanceAt(t, t.Meta.PreTokenBalances, ix.Accounts[quoteUser], quote)
+		q1, ok3 := balanceAt(t, t.Meta.PostTokenBalances, ix.Accounts[quoteUser], quote)
 		if !ok0 || !ok1 || !ok2 || !ok3 {
 			return WalletSwap{}, false
 		}

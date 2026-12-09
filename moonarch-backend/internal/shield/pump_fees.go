@@ -16,14 +16,29 @@ type NativeReference struct {
 	Sell         Quote `json:"sell"`
 }
 
-func checkFeeOffsetDepth(r *Report, p PoolState, vault *Account, units uint64, ref *NativeReference, base *big.Int) {
-	if units <= p.FeeOffset {
-		r.gate("Pool", "RISK", "EFFECTIVE_QUOTE_EMPTY", "Accrued fees consume the entire verified quote vault.")
-		return
+func checkPumpDepth(r *Report, p PoolState, e Evidence, baseUnits, quoteUnits uint64) {
+	// PumpSwap accrues its fees in the on-chain quote mint, which may be
+	// the token displayed as the base asset by DEX Screener.
+	nativeQuote := &quoteUnits
+	if p.reversed {
+		nativeQuote = &baseUnits
 	}
-	usable := units - p.FeeOffset
-	r.gate("Pool", "PASS", "VIRTUAL_FEE_OFFSET", fmt.Sprintf("The signed reserve offsets exactly %d protocol and creator fee units. %d quote units remain in the vault.", p.FeeOffset, usable))
-	checkFundedDepth(r, p.Quote, vault, usable, ref, base)
+	if p.Boost > 0 {
+		if *nativeQuote <= p.PendingFees || p.Boost > *nativeQuote-p.PendingFees {
+			r.gate("Pool", "RISK", "BOOST_EXCEEDS_FUNDED_RESERVES", "Pricing boost exceeds the fee-adjusted real quote vault.")
+			return
+		}
+		*nativeQuote -= p.PendingFees
+		r.gate("Pool", "PASS", "BOOST_BOUNDED", "Verified pricing boost is covered by the fee-adjusted quote vault.")
+	} else {
+		if *nativeQuote <= p.FeeOffset {
+			r.gate("Pool", "RISK", "EFFECTIVE_QUOTE_EMPTY", "Accrued fees consume the entire verified quote vault.")
+			return
+		}
+		*nativeQuote -= p.FeeOffset
+		r.gate("Pool", "PASS", "VIRTUAL_FEE_OFFSET", fmt.Sprintf("The signed reserve offsets exactly %d protocol and creator fee units. %d quote units remain in the vault.", p.FeeOffset, *nativeQuote))
+	}
+	checkFundedDepth(r, p.Quote, e.Chain.Values[p.QuoteVault], quoteUnits, e.NativeReference, baseMark(r, baseUnits, e))
 }
 
 func checkFundedDepth(r *Report, quote string, vault *Account, usable uint64, ref *NativeReference, base *big.Int) {
@@ -42,7 +57,7 @@ func checkFundedDepth(r *Report, quote string, vault *Account, usable uint64, re
 			r.Features["effectiveQuoteVaultUsd"] = marked / 1e6
 			if threshold := r.Features["minLiquidityUsd"]; UsesCapBands(r.RuleVersion) && threshold > 0 {
 				required := big.NewInt(int64(threshold) * 1_000_000)
-				if r.RuleVersion == Version && base != nil {
+				if usesFundedDepth(r.RuleVersion) && base != nil {
 					// Limit the volatile side to the amount backed by the real quote side.
 					credit := new(big.Int).Set(base)
 					if credit.Cmp(floor) > 0 {
@@ -101,7 +116,7 @@ func markSOLVault(units uint64, at time.Time, ref *NativeReference) *big.Int {
 // baseMark values verified base-token atoms at the linked one-USDC sell floor.
 // This is a TVL mark, not a quote to liquidate the vault.
 func baseMark(r *Report, units uint64, e Evidence) *big.Int {
-	if r.RuleVersion != Version || !e.ReverseAtMinimum || units == 0 {
+	if !usesFundedDepth(r.RuleVersion) || !e.ReverseAtMinimum || units == 0 {
 		return nil
 	}
 	probe := Report{Mint: r.Mint, AsOf: r.AsOf, Verdict: "PASS", Features: map[string]float64{}}

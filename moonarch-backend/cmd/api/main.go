@@ -13,6 +13,7 @@ import (
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
+	"moonarch-backend/internal/execution"
 	"moonarch-backend/internal/httpapi"
 	"moonarch-backend/internal/market"
 	"moonarch-backend/internal/workspace"
@@ -71,7 +72,18 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	server := httpapi.New(store, key, auth)
+	vault, vaultErr := execution.VaultFromEnv(false)
+	var keeper *execution.VaultMarket
+	if os.Getenv("MOONARCH_VAULT_ENABLED") == "true" && vaultErr == nil {
+		keeper, vaultErr = execution.VaultFromEnv(true)
+		if keeper == nil && vaultErr == nil {
+			vaultErr = errors.New("missing vault program")
+		}
+	}
+	if vaultErr != nil {
+		slog.Error("Vault trading unavailable", "error", vaultErr)
+	}
+	server := httpapi.NewWithVault(store, key, auth, vault, keeper != nil)
 	addr := os.Getenv("MOONARCH_LISTEN")
 	if addr == "" {
 		addr = "127.0.0.1:8180"
@@ -85,6 +97,35 @@ func run() error {
 	jupiter := market.Jupiter{CatalogMintPage: store.CatalogMintPage, Client: client, APIKey: os.Getenv("JUPITER_API_KEY")}
 	wake := make(chan struct{}, 1)
 	var workers sync.WaitGroup
+	if os.Getenv("MOONARCH_PHANTOM_MAINNET_ENABLED") == "true" {
+		venue, err := execution.NewPhantomMarket(os.Getenv("JUPITER_API_KEY"), os.Getenv("MOONARCH_SOLANA_RPC_URL"))
+		if err != nil {
+			return err
+		}
+		workers.Go(func() {
+			ticker := time.NewTicker(time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					next, done := context.WithTimeout(ctx, 10*time.Second)
+					err := store.SettleNextPhantom(next, venue)
+					done()
+					if err != nil && ctx.Err() == nil {
+						slog.Warn("Phantom settlement pending", "error", err)
+					}
+				}
+			}
+		})
+	}
+	if keeper != nil {
+		workers.Go(func() { store.RunVaultReceipts(ctx, keeper) })
+		for range 2 {
+			workers.Go(func() { store.RunVault(ctx, keeper, jupiter) })
+		}
+	}
 	if key != "" {
 		ai := workspace.NewAIIntegration(store, key)
 		workers.Go(func() { ai.Run(ctx) })

@@ -11,7 +11,7 @@ incoming="$root/$upload"
 [[ -r "$settings" ]] || { echo "Missing $settings" >&2; exit 1; }
 exec 9>"$root/deploy.lock"
 flock -w 120 9
-mkdir -p "$root/releases" "$root/backups"
+mkdir -p "$root/releases" "$root/backups" "$root/keeper"
 export DOCKER_CONFIG
 DOCKER_CONFIG=$(mktemp -d)
 trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
@@ -128,3 +128,4 @@ fi
 ln -s "$target" "$root/current.$release"
 mv -Tf "$root/current.$release" "$root/current"
 echo "Activated $release"
+bash "$target/trade-log.sh" --install

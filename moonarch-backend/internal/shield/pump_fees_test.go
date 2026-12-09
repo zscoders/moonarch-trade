@@ -96,7 +96,7 @@ func TestFeeOffsetVersionHistoryAndDepth(t *testing.T) {
 		{c.Pair.BaseToken.Address, math.MaxUint64, ref, "EFFECTIVE_DEPTH_UNVERIFIED"},
 	} {
 		r := Report{AsOf: sample.DecisionAt, Verdict: "PASS", Features: map[string]float64{}}
-		checkFeeOffsetDepth(&r, PoolState{FeeOffset: 1, Quote: tc.mint}, &Account{Owner: SPL}, tc.units, tc.ref, nil)
+		checkPumpDepth(&r, PoolState{FeeOffset: 1, Quote: tc.mint, QuoteVault: "vault"}, Evidence{NativeReference: tc.ref, Chain: Accounts{Values: map[string]*Account{"vault": {Owner: SPL}}}}, 0, tc.units)
 		if !has(r, tc.gate) {
 			t.Fatal(tc, r)
 		}
@@ -148,5 +148,73 @@ func TestSmallCapPaperDepthAndHistoricalReplay(t *testing.T) {
 	a.Data = raw([]string{base64.StdEncoding.EncodeToString(b), "base64"})
 	if r := Evaluate(c, e); !has(r, "POOL_VARIANT") {
 		t.Fatal(r)
+	}
+}
+
+func TestReversedPumpSwapPair(t *testing.T) {
+	c, e := fixture()
+	a := e.Chain.Values[c.Pair.PairAddress]
+	var enc []string
+	if err := json.Unmarshal(a.Data, &enc); err != nil {
+		t.Fatal(err)
+	}
+	b, err := base64.StdEncoding.DecodeString(enc[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, offset := range []int{43, 139} {
+		var saved [32]byte
+		copy(saved[:], b[offset:offset+32])
+		copy(b[offset:offset+32], b[offset+32:offset+64])
+		copy(b[offset+32:offset+64], saved[:])
+	}
+	a.Data = raw([]string{base64.StdEncoding.EncodeToString(b), "base64"})
+	ix := &e.Trace.Transaction.Message.Instructions[0]
+	ix.Accounts[3], ix.Accounts[4] = ix.Accounts[4], ix.Accounts[3]
+	ix.Accounts[7], ix.Accounts[8] = ix.Accounts[8], ix.Accounts[7]
+	ix.Data = instruction("sell")
+	if r := Evaluate(c, e); r.Verdict != "PASS" || r.Features["walletOwners"] != 50 {
+		t.Fatal(r)
+	}
+	r := EvaluateVersion(FundedDepthVersion, c, e)
+	if !slices.ContainsFunc(r.Gates, func(g Gate) bool { return g.Code == "POOL_IDENTITY" }) {
+		t.Fatal("legacy replay changed", r)
+	}
+	// In the reversed layout a native buy pays out WSOL and sells the displayed token.
+	ix.Data = instruction("buy")
+	ix.Accounts[1] = key(7)
+	for i := range e.Trace.Meta.PostTokenBalances {
+		e.Trace.Meta.PostTokenBalances[i].UiTokenAmount.Amount = []string{"1100", "900"}[i]
+	}
+	r = Evaluate(c, e)
+	if !slices.ContainsFunc(r.Gates, func(g Gate) bool { return g.Code == "CREATOR_SELL" }) {
+		t.Fatal("reversed creator sale missed", r)
+	}
+	// Match the user's account deltas instead of treating a native buy as a token buy.
+	ix.Accounts[5], ix.Accounts[6] = key(6), key(5)
+	e.Trace.Meta.PostTokenBalances[0].UiTokenAmount.Amount = "900"
+	e.Trace.Meta.PostTokenBalances[1].UiTokenAmount.Amount = "1050"
+	swap, ok := SampleSwap(e.Trace, c.Pair.PairAddress, c.Pair.BaseToken.Address, c.Pair.QuoteToken.Address)
+	if !ok || swap.Buy || swap.Base != 100 || swap.Quote != 50 {
+		t.Fatal(swap, ok)
+	}
+	ix.Accounts[4] = key(12)
+	if _, ok := SampleSwap(e.Trace, c.Pair.PairAddress, c.Pair.BaseToken.Address, c.Pair.QuoteToken.Address); ok {
+		t.Fatal("unrelated mint accepted")
+	}
+}
+
+func TestReversedPumpSwapChargesFeesToNativeQuote(t *testing.T) {
+	p := PoolState{reversed: true, Quote: USDC, QuoteVault: "stable", FeeOffset: 30}
+	e := Evidence{Chain: Accounts{Values: map[string]*Account{"stable": {Owner: SPL}}}}
+	r := Report{RuleVersion: Version, Verdict: "PASS", Features: map[string]float64{"minLiquidityUsd": 20000}}
+	checkPumpDepth(&r, p, e, 25, 20000000000)
+	if !slices.ContainsFunc(r.Gates, func(g Gate) bool { return g.Code == "EFFECTIVE_QUOTE_EMPTY" }) {
+		t.Fatal(r)
+	}
+	r.Gates = nil
+	checkPumpDepth(&r, p, e, 50, 20000000000)
+	if r.Features["effectiveQuoteVaultUsd"] != 20000 {
+		t.Fatal("fees deducted from the wrong mint", r)
 	}
 }

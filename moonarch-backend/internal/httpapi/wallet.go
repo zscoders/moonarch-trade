@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"net/http"
 	"os"
 	"strconv"
 	"time"
@@ -19,7 +20,12 @@ import (
 	"moonarch-backend/internal/workspace"
 )
 
-type walletInput struct{ Action, Address, ID, Signature, Mode string }
+type walletInput struct {
+	Action, Address, ID, Signature, Mode string
+	Plan                                 workspace.WalletTradePlan
+	Signed                               []byte
+	Revision                             int64
+}
 
 func shadowAddress(ctx context.Context, db *sql.DB) (string, error) {
 	var address string
@@ -38,7 +44,10 @@ func shadowAddress(ctx context.Context, db *sql.DB) (string, error) {
 	err = db.QueryRowContext(ctx, "SELECT address FROM shadow_wallet WHERE singleton").Scan(&address)
 	return address, err
 }
-func walletRoutes(app *fiber.App, s workspace.Store, key, publicOrigin string) {
+func walletRoutes(app *fiber.App, s workspace.Store, key, publicOrigin string, vault *execution.VaultMarket, keeperReady bool) {
+	enabled := os.Getenv("MOONARCH_PHANTOM_MAINNET_ENABLED") == "true"
+	venue, venueErr := execution.NewPhantomMarket(os.Getenv("JUPITER_API_KEY"), os.Getenv("MOONARCH_SOLANA_RPC_URL"))
+	quotes := market.Jupiter{Client: &http.Client{Timeout: 4 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, APIKey: os.Getenv("JUPITER_API_KEY")}
 	group := app.Group("/v1/wallet", func(c fiber.Ctx) error {
 		if !tokenOK(c.Get("X-Moonarch-Control"), key) || publicOrigin == "" || c.Get("X-Wallet-Origin") != publicOrigin {
 			return c.SendStatus(403)
@@ -78,8 +87,24 @@ func walletRoutes(app *fiber.App, s workspace.Store, key, publicOrigin string) {
 		if mode := c.Query("mode"); mode != "PAPER" && mode != "SHADOW" {
 			return c.SendStatus(403)
 		}
-		if !c.Locals("account").(workspace.Account).Operator {
-			return c.JSON(fiber.Map{"mode": c.Query("mode"), "address": address})
+		account := c.Locals("account").(workspace.Account)
+		var history []workspace.PhantomFill
+		var plan *workspace.WalletTradePlan
+		if address != "" {
+			history, err = s.PhantomHistory(ctx, account.Subject, address)
+			if err != nil {
+				return unavailable(c)
+			}
+			plan, err = s.WalletTradePlan(ctx, account.Subject, address)
+			if err != nil {
+				return unavailable(c)
+			}
+		}
+		if !account.Operator {
+			if address == "" {
+				return c.JSON(fiber.Map{"mode": c.Query("mode"), "address": address})
+			}
+			return c.JSON(fiber.Map{"mode": c.Query("mode"), "address": address, "vaultConfigured": vault != nil, "phantomMainnet": enabled && venueErr == nil, "phantomHistory": history, "tradePlan": plan})
 		}
 		watch, err := shadowAddress(ctx, s.DB)
 		if err != nil {
@@ -124,10 +149,10 @@ CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'PREV
 				depositState = "UNAVAILABLE"
 			}
 		}
-		return c.JSON(fiber.Map{"depositState": depositState, "privateDeposit": deposit, "address": address, "watchAddress": watch, "preview": preview, "localExecutions": recent, "mode": c.Query("mode"), "policy": execution.Version})
+		return c.JSON(fiber.Map{"depositState": depositState, "privateDeposit": deposit, "address": address, "vaultConfigured": vault != nil, "phantomMainnet": enabled && venueErr == nil, "phantomHistory": history, "tradePlan": plan, "watchAddress": watch, "preview": preview, "localExecutions": recent, "mode": c.Query("mode"), "policy": execution.Version})
 	})
 	group.Post("", func(c fiber.Ctx) error {
-		ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
+		ctx, cancel := context.WithTimeout(c.Context(), 18*time.Second)
 		defer cancel()
 		var v walletInput
 		if c.Bind().JSON(&v) != nil {
@@ -139,6 +164,43 @@ CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'PREV
 			return c.SendStatus(403)
 		}
 		switch v.Action {
+		case "vault-controls", "register-vault":
+			return vaultControls(ctx, c, s, v, account, vault, keeperReady)
+		case "start-phantom", "stop-phantom", "next-phantom", "accept-phantom":
+			address, err := s.Identity(ctx, account.Subject, origin, c.Get("X-Wallet-Session"))
+			if err != nil {
+				return unavailable(c)
+			}
+			if address == "" || address != v.Address {
+				return c.SendStatus(401)
+			}
+			if v.Action != "stop-phantom" && (!enabled || venueErr != nil) {
+				return c.Status(403).JSON(fiber.Map{"code": "PHANTOM_MAINNET_DISABLED"})
+			}
+			var result any
+			switch v.Action {
+			case "start-phantom", "stop-phantom":
+				result, err = s.SetPhantomPlan(ctx, account.Subject, address, v.Plan, v.Action == "start-phantom")
+			case "next-phantom":
+				result, err = s.NextPhantomSwap(ctx, account.Subject, address, v.Revision, quotes, venue)
+			case "accept-phantom":
+				if _, err = uuid.Parse(v.ID); err != nil || len(v.Signed) > 1232 {
+					return c.SendStatus(400)
+				}
+				err = s.AcceptPhantomSwap(ctx, account.Subject, address, v.ID, v.Signed)
+				result = fiber.Map{"status": "SIGNED"}
+			}
+			switch {
+			case errors.Is(err, workspace.ErrPlanChanged):
+				return c.Status(409).JSON(fiber.Map{"code": "PLAN_CHANGED"})
+			case errors.Is(err, workspace.ErrTradePlan):
+				return c.SendStatus(400)
+			case errors.Is(err, execution.ErrPolicy):
+				return c.Status(422).JSON(fiber.Map{"code": "SWAP_OUTSIDE_LIMITS"})
+			case err != nil:
+				return unavailable(c)
+			}
+			return c.JSON(result)
 		case "challenge":
 			challenge, err := s.Challenge(ctx, account.Subject, origin, v.Address)
 			if errors.Is(err, workspace.ErrIdentity) {

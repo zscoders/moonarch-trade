@@ -54,7 +54,7 @@ async function wallet(req: Request, write: boolean) {
       },
       body: write ? JSON.stringify(payload) : undefined,
       cache: "no-store",
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(["next-phantom", "vault-controls", "register-vault"].includes(payload?.action) ? 20000 : 7000),
     });
     if (!r.ok)
       return Response.json(

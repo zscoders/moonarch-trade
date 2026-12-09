@@ -62,7 +62,16 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
  s.observed_at DESC,s.id DESC LIMIT 1`
 	const screenCost = paper.Notional + paper.Fee
 	const stopProceeds = screenCost + paper.Fee - (screenCost+49)/50
-	err := s.DB.QueryRowContext(ctx, `WITH turn AS MATERIALIZED (SELECT coalesce(max(id),0)%8 AS slot FROM token_security_snapshots)
+	err := s.DB.QueryRowContext(ctx, `WITH turn AS MATERIALIZED (SELECT coalesce(max(id),0)%8 AS slot FROM token_security_snapshots),
+ live_pools AS MATERIALIZED (
+ SELECT p.discovery FROM phantom_swaps b JOIN token_security_snapshots p ON p.id=b.screen_id
+ WHERE b.side='BUY' AND b.state IN ('SIGNED','FILLED') AND NOT EXISTS(SELECT 1 FROM phantom_swaps x WHERE x.parent=b.id AND x.state='FILLED')
+ UNION SELECT p.discovery FROM trading_vaults v JOIN token_security_snapshots p ON p.id=v.screen_id WHERE v.active
+ UNION SELECT p.discovery FROM vault_orders o JOIN token_security_snapshots p ON p.id=o.screen_id
+ WHERE o.side='BUY' AND o.state='SIGNED'
+ ), held_pools AS MATERIALIZED (
+ SELECT discovery FROM live_pools UNION SELECT discovery FROM paper_positions WHERE state IN ('OPEN','STRANDED')
+ )
  SELECT e.sequence,e.observed_at,e.payload,coalesce(p.id,0),p.observed_at,coalesce((p.evidence#>>'{chain,slot}')::bigint,0),
  coalesce(p.evidence#>>array['chain','values',e.payload#>>'{baseToken,address}','data','parsed','info','supply'],'')
  FROM market_events e CROSS JOIN turn LEFT JOIN research_rescreen_requests req ON req.discovery=e.sequence
@@ -75,17 +84,23 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
     FROM discovery_cohorts
     WHERE discovery=e.sequence AND cohort IN ('organic_flow','jupiter_trending_5m','jupiter_trending_24h')
  ) flow ON true
- LEFT JOIN LATERAL (SELECT id,observed_at,evidence,rule_version,report,sample_eligible FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5,$6) ORDER BY id DESC LIMIT 1) p ON true
+ LEFT JOIN LATERAL (SELECT id,observed_at,evidence,rule_version,report,sample_eligible FROM token_security_snapshots WHERE discovery=e.sequence AND rule_version IN ($1,$2,$3,$4,$5,$6,$11) ORDER BY id DESC LIMIT 1) p ON true
  WHERE e.kind='pool.discovered' AND e.source='discovery' AND (p.id IS NULL OR p.rule_version<>$1 OR p.id<=req.after_screen OR p.observed_at<now()-interval '5 minutes'
  OR (turn.slot=0 AND launch.discovery IS NOT NULL AND p.observed_at<now()-interval '2 minutes')
  OR (turn.slot IN (0,2) AND e.payload->>'dexId' IN ('pumpswap','orca')
      AND p.observed_at<now()-interval '60 seconds' AND flow.last_trend>p.observed_at
      AND flow.last_trend BETWEEN now()-interval '5 minutes' AND now())
+ OR (turn.slot<>0 AND e.sequence IN (SELECT discovery FROM held_pools) AND p.observed_at<now()-interval '10 seconds')
  OR (p.observed_at<now()-interval '60 seconds' AND EXISTS(SELECT 1 FROM paper_positions pos
      WHERE pos.discovery=e.sequence AND pos.state='OPEN' AND pos.exit_profile=$10)))
- ORDER BY EXISTS(SELECT 1 FROM paper_positions pos WHERE pos.discovery=e.sequence AND pos.state<>'CLOSED') DESC,
+ ORDER BY (turn.slot=0 AND e.sequence NOT IN (SELECT discovery FROM held_pools)) DESC,
+ (turn.slot<>0 AND e.sequence IN (SELECT discovery FROM held_pools)) DESC,
+ CASE WHEN e.sequence IN (SELECT discovery FROM held_pools) THEN p.observed_at END ASC NULLS LAST,
+ (e.sequence IN (SELECT discovery FROM live_pools)) DESC,
  (req.discovery IS NOT NULL AND coalesce(p.id,0)<=req.after_screen) DESC,
  (p.id=(`+volatileScreen+`)) IS TRUE DESC,
+ (turn.slot%2=0 AND p.id IS NULL AND launch.discovery IS NOT NULL AND
+  (launch.admission->>'pairCreatedAt')::bigint >= extract(epoch FROM now()-interval '2 minutes')*1000) IS TRUE DESC,
  (turn.slot=0 AND launch.discovery IS NOT NULL) DESC,
  (turn.slot=6 AND
     (p.sample_eligible OR (p.report->'gates' @> '[{"code":"LP_BURNED"}]' AND
@@ -106,7 +121,7 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
   BETWEEN now()-interval '5 minutes' AND now() AND flow.last_trend>coalesce(p.observed_at,'-infinity'::timestamptz)) IS TRUE DESC,
  (turn.slot%2=1 AND e.payload->>'dexId' IN ('pumpswap','orca')) DESC,
  (turn.slot IN (5,7) AND p.id IS NOT NULL) DESC,
- p.observed_at NULLS FIRST,e.sequence LIMIT 1`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion, shield.MaxEntryImpactBps, stopProceeds, paper.CandidatePolicy, exitAdaptiveProfile).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
+ p.observed_at NULLS FIRST,e.sequence LIMIT 1`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion, shield.MaxEntryImpactBps, stopProceeds, paper.CandidatePolicy, exitAdaptiveProfile, shield.FundedDepthVersion).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -120,7 +135,7 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
 	readCtx, cancel := context.WithTimeout(ctx, 28*time.Second)
 	evidence := reader.Capture(readCtx, c)
 	cancel()
-	if p, ok := shield.DecodePool(evidence.Chain.Values[c.Pair.PairAddress]); ok && (p.FeeOffset != 0 || p.Boost > 0) && p.Quote == shield.WrappedSOL {
+	if p, ok := shield.DecodePool(evidence.Chain.Values[c.Pair.PairAddress]); ok && (p.FeeOffset != 0 || p.Boost > 0) && c.Pair.QuoteToken.Address == shield.WrappedSOL {
 		ref, err := s.nativeReference(ctx, evidence.DecisionAt)
 		if err != nil {
 			return false, err
@@ -317,11 +332,11 @@ func (s Store) Token(ctx context.Context, mint string, id int64) (SecurityDetail
 func (s Store) KnownHolderAccounts(ctx context.Context, mint string) (int64, []string, error) {
 	rows, err := s.DB.QueryContext(ctx, `WITH seed AS (
  SELECT id,evidence#>'{holders,rows}' AS holders FROM token_security_snapshots
- WHERE mint=$1 AND rule_version IN ($2,$3,$4,$5,$6,$7) AND evidence#>>'{holders,mode}'='complete'
+ WHERE mint=$1 AND rule_version IN ($2,$3,$4,$5,$6,$7,$8) AND evidence#>>'{holders,mode}'='complete'
  AND evidence#>>'{holders,seedSnapshot}' IS NULL ORDER BY id DESC LIMIT 1
 )
 SELECT id,h->>'Address' FROM seed CROSS JOIN LATERAL jsonb_array_elements(holders) h
-ORDER BY (h->>'Amount')::numeric DESC,h->>'Address' LIMIT 99`, mint, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion)
+ORDER BY (h->>'Amount')::numeric DESC,h->>'Address' LIMIT 99`, mint, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion, shield.FundedDepthVersion)
 	if err != nil {
 		return 0, nil, err
 	}

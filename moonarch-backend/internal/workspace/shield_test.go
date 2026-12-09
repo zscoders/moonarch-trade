@@ -337,3 +337,48 @@ func TestFrozenLifecycleCountsAndQueue(t *testing.T) {
 		t.Fatalf("counts or feed: %+v %v", current, err)
 	}
 }
+
+func TestFirstScreenOfNewLaunchUsesNextEvenTurn(t *testing.T) {
+	ctx, open := testSchema(t)
+	s := Store{DB: open()}
+	defer s.DB.Close()
+	now := time.Now().UTC()
+	add := func(key, cohort string, age time.Duration) {
+		t.Helper()
+		payload, err := json.Marshal(shield.Pair{DexID: "pumpswap", PairCreatedAt: now.Add(-age).UnixMilli(), BaseToken: shield.Token{Symbol: key}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cp, err := s.checkpoint(ctx, "discovery")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = s.commit(ctx, "discovery", cp, now, market.Batch{Events: []market.Event{{Key: key, Kind: "pool.discovered", Cohort: cohort, Payload: payload}}}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	screen := func(want string) {
+		t.Helper()
+		ok, err := s.screenOne(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
+			if c.Pair.BaseToken.Symbol != want {
+				t.Fatalf("screened %q, want %q", c.Pair.BaseToken.Symbol, want)
+			}
+			return shield.Evidence{DecisionAt: time.Now().UTC()}
+		}))
+		if err != nil || !ok {
+			t.Fatal("screen failed", err)
+		}
+	}
+	add("older", "latest_profiles", time.Hour)
+	add("ordinary", "latest_profiles", time.Hour)
+	if _, err := s.DB.ExecContext(ctx, "SELECT setval(pg_get_serial_sequence('token_security_snapshots','id'),2,false)"); err != nil {
+		t.Fatal(err)
+	}
+	screen("older")
+	add("fresh", "new_pumpswap", 39*time.Second)
+	add("other-fresh", "new_pumpswap", 30*time.Second)
+	screen("fresh")
+	screen("ordinary")
+	screen("other-fresh")
+}

@@ -11,7 +11,8 @@ const WhirlpoolVersion = "ar-shield/2"
 const PositionLockVersion = "ar-shield/3"
 const FeeOffsetVersion = "ar-shield/4"
 const CapBandVersion = "ar-shield/5"
-const Version = "ar-shield/6"
+const FundedDepthVersion = "ar-shield/6"
+const Version = "ar-shield/7"
 const WrappedSOL = "So11111111111111111111111111111111111111112"
 
 func SupportsVersion(version string) bool {

@@ -7,7 +7,10 @@ import type { Mode } from "../navigation";
 import { PhantomBalances } from "./phantom-balances";
 import { Skeleton } from "../ui/skeleton";
 
-type Phantom = {
+import { VaultTrading } from "./vault-trading";
+import { PhantomTrading, type SigningWallet, type TradingPlan, type WalletExecution } from "./phantom-trading";
+
+type Phantom = SigningWallet & {
   isPhantom: boolean;
   publicKey?: { toString(): string };
   connect(): Promise<{ publicKey: { toString(): string } }>;
@@ -42,12 +45,16 @@ type Info = {
   privateDeposit?: { address: string; genesis: string; slot: number; lamports: string; usdcAtoms: string } | null;
   mode: Mode;
   address: string;
+  phantomMainnet?: boolean;
+  vaultConfigured?: boolean;
+  tradePlan?: TradingPlan;
+  phantomHistory?: WalletExecution[];
   watchAddress?: string;
   policy: string;
   preview: Preview | null;
   localExecutions: Entry[] | null;
 };
-async function request(mode: Mode, payload?: Record<string, string>) {
+async function request(mode: Mode, payload?: Record<string, unknown>) {
   const res = await fetch("/api/wallet?mode=" + mode, {
     method: payload ? "POST" : "GET",
     headers: payload ? { "Content-Type": "application/json" } : undefined,
@@ -58,6 +65,8 @@ async function request(mode: Mode, payload?: Record<string, string>) {
     throw Error(
       res.status === 401
         ? "Login proof expired or was rejected. Connect again."
+         : res.status === 409 ? "Trading settings changed or the quote expired. Restart to use the latest settings."
+        : res.status === 422 ? "The route did not pass the wallet limits. Trading paused."
         : "Wallet service unavailable. Try again.",
     );
   return res.json();
@@ -168,7 +177,7 @@ export function Wallet({ mode }: { mode: Mode }) {
           </Button>
         </Card>
         {data.watchAddress && <Card>
-          <CardHeader title="Execution wallet">
+          <CardHeader title="Shadow preview address">
             <Badge>WATCH ONLY</Badge>
           </CardHeader>
           <Note>Solana mainnet · unsigned Shadow orders</Note>
@@ -181,6 +190,11 @@ export function Wallet({ mode }: { mode: Mode }) {
       {data?.mode === mode && data.address && (
         <PhantomBalances key={mode + data.address} mode={mode} address={data.address} />
       )}
+      {data?.mode === mode && data.address && data.vaultConfigured && <VaultTrading key={"vault"+data.address}
+        address={data.address} provider={provider} request={payload => request(mode,payload)} />}
+      {data?.mode === mode && data.address && <PhantomTrading key={data.address + mode}
+        address={data.address} available={!!data.phantomMainnet} plan={data.tradePlan} history={data.phantomHistory}
+        provider={provider} request={p => request(mode, p)} />}
       {data?.address && data.depositState === "UNAVAILABLE" && (
         <Note>Private validator deposit balances are unavailable.</Note>
       )}

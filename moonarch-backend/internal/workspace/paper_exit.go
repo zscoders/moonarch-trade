@@ -25,11 +25,11 @@ const growthArm int64 = 5_000_000
 const growthTarget int64 = 10_000_000
 
 type exposure struct {
-	ID, Version, Discovery, Notional, BuyFee, Peak int64
-	Mint, Quantity, State, Reason, Profile         string
-	SimulationScreen                               bool
-	EntryCap                                       sql.NullFloat64
-	Opened, ClaimUntil                             time.Time
+	ID, Version, Discovery, Notional, BuyFee, Peak, Screen int64
+	Mint, Quantity, State, Reason, Profile                 string
+	SimulationScreen                                       bool
+	EntryCap                                               sql.NullFloat64
+	Opened, ClaimUntil                                     time.Time
 }
 
 func (p exposure) profitArm() int64 {
@@ -147,7 +147,7 @@ func (s Simulator) dueExits(ctx context.Context) ([]exposure, error) {
 		if e.Fault == "LEDGER_MISMATCH" {
 			return nil
 		}
-		rows, err := tx.QueryContext(ctx, `SELECT p.id,p.version,p.discovery,p.mint,p.quantity::text,p.state,p.exit_reason,p.opened_at,
+		rows, err := tx.QueryContext(ctx, `SELECT p.id,p.version,p.discovery,p.screen_id,p.mint,p.quantity::text,p.state,p.exit_reason,p.opened_at,
  p.entry_notional,p.exit_profile,p.simulation_screen,p.peak_net,coalesce(b.fee_cost,$2::bigint),p.entry_cap_usd FROM paper_positions p
  LEFT JOIN paper_ledger b ON b.position_id=p.id AND b.side='BUY'
  WHERE p.session_id=$1 AND p.state<>'CLOSED' AND p.next_check<=now()
@@ -158,7 +158,7 @@ func (s Simulator) dueExits(ctx context.Context) ([]exposure, error) {
 		var queue []exposure
 		for rows.Next() {
 			var p exposure
-			if err = rows.Scan(&p.ID, &p.Version, &p.Discovery, &p.Mint, &p.Quantity, &p.State, &p.Reason, &p.Opened, &p.Notional, &p.Profile, &p.SimulationScreen, &p.Peak, &p.BuyFee, &p.EntryCap); err != nil {
+			if err = rows.Scan(&p.ID, &p.Version, &p.Discovery, &p.Screen, &p.Mint, &p.Quantity, &p.State, &p.Reason, &p.Opened, &p.Notional, &p.Profile, &p.SimulationScreen, &p.Peak, &p.BuyFee, &p.EntryCap); err != nil {
 				rows.Close()
 				return err
 			}
@@ -245,19 +245,14 @@ func (s Simulator) probeExit(ctx context.Context, q Quoter, p exposure) error {
 		net := proceeds - p.Notional - p.BuyFee - paper.Fee
 		trailing := p.Profile == exitGrowthProfile || p.Profile == exitAdaptiveProfile
 		wantMomentum := trailing && (p.Peak >= p.profitArm() || (valid && net >= p.profitArm()))
-		var reason string
-		var momentum bool
-		var err error
 		growth := trailing || p.Profile == exitReturnProfile
-		if valid || growth {
-			asOf := now
-			if valid && p.Profile == exitAdaptiveProfile {
-				asOf = quote.ReceivedAt
-			}
-			reason, momentum, err = exitMarket(ctx, tx, e, p, wantMomentum, valid && net >= p.profitArm(), asOf)
-			if err != nil {
-				return err
-			}
+		asOf := now
+		if valid && p.Profile == exitAdaptiveProfile {
+			asOf = quote.ReceivedAt
+		}
+		reason, momentum, err := exitMarket(ctx, tx, e, p, wantMomentum, valid && net >= p.profitArm(), asOf)
+		if err != nil {
+			return err
 		}
 		if !valid {
 			if growth && reason == "" {
@@ -329,15 +324,19 @@ func exitMarket(ctx context.Context, tx *sql.Tx, e engineRow, p exposure, wantMo
 	}
 	var report, raw, pairAt []byte
 	var issue string
-	err := tx.QueryRowContext(ctx, `SELECT report,CASE WHEN $2 THEN evidence->'pair' END,
+	var reserveWarning bool
+	err := tx.QueryRowContext(ctx, `SELECT reserve_warning($3,$4) IS NOT NULL,report,CASE WHEN $2 THEN evidence->'pair' END,
  CASE WHEN $2 THEN evidence->'pairAt' END,
  CASE WHEN $2 THEN coalesce(evidence#>>'{issues,dex}','') ELSE '' END
- FROM token_security_snapshots WHERE discovery=$1 ORDER BY id DESC LIMIT 1`, p.Discovery, wantMomentum).Scan(&report, &raw, &pairAt, &issue)
+ FROM token_security_snapshots WHERE discovery=$1 ORDER BY id DESC LIMIT 1`, p.Discovery, wantMomentum, p.Screen, now).Scan(&reserveWarning, &report, &raw, &pairAt, &issue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "SECURITY_GATE", false, nil
 	}
 	if err != nil {
 		return "", false, err
+	}
+	if reserveWarning {
+		return "RESERVE_OUTFLOW", false, nil
 	}
 	var r ScreeningObservation
 	if err = json.Unmarshal(report, &r); err != nil {

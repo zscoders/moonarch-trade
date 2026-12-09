@@ -55,6 +55,60 @@ Each push to `main` runs backend and frontend CI. When both pass, the workflow p
 
 ### Health and recovery
 
+On the VPS, `~/moonarch-foundation/logs/moonarchtrade.logs` shows the latest engine state for Paper and Live Market (SHADOW), along with the last 24 hours of commands, entry decisions and ledger fills. It also includes up to 256 recent Shield screens, with mint addresses and failed checks. Each line is a JSON record with a Jakarta timestamp. A user cron job refreshes the file once a minute and preserves the last successful snapshot if PostgreSQL is unavailable. Run `cd ~/moonarch-foundation && watch -n 5 'tail -n 12 logs/moonarchtrade.logs'` to follow it. Container diagnostics are available through `sudo docker compose logs --tail=40 api` from the same directory.
+
 Each deployment takes a PostgreSQL custom-format backup under `~/moonarch-foundation/backups`, checks its table of contents, and waits for Compose health and API readiness. Before switching `~/moonarch-foundation/current`, it requests `/api/auth/session` over the public HTTPS origin and verifies the anonymous session response and the Google login URL when configured. On a failed upgrade the activation script starts the previous release against the existing database. Keep migrations compatible with the previous application release. Database restoration is a separate operator decision. On a failed first release the script stops the applications and preserves PostgreSQL and the backup. Include the backups in the VPS retention and off-host backup policy.
 
 Open the [production terminal](https://moonarchtrade.aquera.xyz/login) to sign in. For local diagnostics on the VPS, check `http://127.0.0.1:3100/api/auth/session` and `http://127.0.0.1:8180/readyz`. The production database has no published port.
+
+For the connected-Phantom mainnet mode, set `MOONARCH_PHANTOM_MAINNET_ENABLED=true` in `~/moonarch-foundation/.env` before deploying the release. For an existing installation of this release, recreate the API with `sudo docker compose up -d --no-deps --wait api` from that directory. The default is false. Each registered user starts their own session under **Wallet → Trade with Phantom**. The global Paper and Shadow controls manage the simulation accounts. [Wallet funding, fees and signature recovery](07-wallet.md#mainnet-swaps-signed-by-the-connected-phantom)
+
+### Deploying 24/7 Phantom trading
+
+The keeper runs inside the API service on the VPS. Once a user authorizes a strategy in Phantom, the VPS executes qualifying trades across browser closures and client disconnects. Each owner keeps USDC in their wallet until a BUY executes. The owner's program account holds the position token. A SELL sends USDC directly back to the owner.
+
+#### Prepare on the VPS
+
+Deploy the application release from `main` first. The production workflow checks the Solana program against the SHA-256 pinned in the API and sends it to the VPS with the release. All commands below run in an SSH session on the VPS, as the deployment user. The first command verifies the file, installs the Solana CLI under the deployment directory if needed, and creates any missing deployment, program-ID and keeper keypairs. Repeat runs reuse those files. Only the keeper key directory is mounted by the API container.
+
+```sh
+cd ~/moonarch-foundation
+bash current/phantom-setup.sh
+export PATH="$PWD/tools/agave-2.3.13:$PATH"
+```
+
+Save the two printed `MOONARCH_VAULT_*` public addresses in `~/moonarch-foundation/.env`. Leave `MOONARCH_VAULT_ENABLED=false` during preparation. The deployment fee payer needs SOL to publish the program. The keeper needs SOL for swap fees and token account rent. Back up the operator key files securely. User capital stays in each connected Phantom wallet.
+
+#### Publish the program once
+
+After review and approval of the program release, fund the printed fee payer and keeper addresses. Check balances from the VPS.
+
+```sh
+solana balance --url mainnet-beta "$(solana-keygen pubkey solana/deployer.json)"
+solana balance --url mainnet-beta "$(solana-keygen pubkey keeper/keeper.json)"
+```
+
+Run the following deployment only for a fresh program ID. It spends the deployment fee payer's SOL. The `--final` flag permanently removes upgrade authority. The API verifies that the finalized program is immutable and matches the reviewed ELF.
+
+```sh
+solana program deploy --url mainnet-beta --keypair solana/deployer.json --program-id solana/program-id.json --final current/moonarch_vault.so
+solana program show --url mainnet-beta --keypair solana/deployer.json "$(solana-keygen pubkey solana/program-id.json)"
+```
+
+#### Enable the keeper on the VPS
+
+In `~/moonarch-foundation/.env`, set `MOONARCH_VAULT_ENABLED=true`, retain the verified program and keeper public addresses, and configure `JUPITER_API_KEY` and `MOONARCH_SOLANA_RPC_URL` for the live providers. Only the approved deployment needs this change. Recreate the API from the deployment root using the resolved release directory for the keeper bind mount.
+
+```sh
+cd ~/moonarch-foundation
+release_dir=$(readlink -f current)
+sudo docker compose -p moonarch-production --env-file .env --env-file "$release_dir/images.env" -f "$release_dir/compose.yaml" up -d --no-deps --wait api
+```
+
+Each registered user opens **Wallet → 24/7 Phantom trading**, selects a strategy and approves a USDC spending limit. The worker discovers signed approvals from PostgreSQL and finalized chain state. Disabling the keeper and recreating the API stops new submissions. Stop in Phantom to disable the mandate on chain. [Wallet authorization and recovery](07-wallet.md#247-phantom-trading)
+
+The original deposit-based binary is supported for recovery only. If it was deployed, keep a recovery instance pointed at its immutable program ID with the keeper disabled until all users have withdrawn.
+
+#### Updating the release binary
+
+For program changes, use Agave 2.3.13's `platform-tools-sdk/sbf/c` as `SBF_SDK` and Anza platform-tools v1.52 as `PLATFORM_TOOLS`. Build with the Makefile in `moonarch-backend/programs/vault`, update the size and SHA-256 pin in `internal/execution/vault.go`, and run `make test PYTHON=/path/to/solders-venv/bin/python` with solders 0.27.1. Test the intended Jupiter routes on a mainnet fork and review the new program before release. Include the tested copy of `build/moonarch_vault.so` as `deploy/moonarch_vault.so` in the same commit. A new immutable program ID requires a fresh owner approval.

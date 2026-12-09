@@ -30,11 +30,18 @@ services:
       MOONARCH_PUBLIC_ORIGIN: ${PUBLIC_URL:?Missing release public origin}
       MOONARCH_LISTEN: 0.0.0.0:8180
       MOONARCH_LIVE_ENABLED: "false"
+      MOONARCH_PHANTOM_MAINNET_ENABLED: ${MOONARCH_PHANTOM_MAINNET_ENABLED:-false}
+      MOONARCH_VAULT_ENABLED: ${MOONARCH_VAULT_ENABLED:-false}
+      MOONARCH_VAULT_PROGRAM: ${MOONARCH_VAULT_PROGRAM:-}
+      MOONARCH_VAULT_KEEPER: ${MOONARCH_VAULT_KEEPER:-}
+      MOONARCH_VAULT_KEEPER_FILE: /run/moonarch-keeper/keeper.json
       HELIUS_API_KEY: ${HELIUS_API_KEY:-}
       JUPITER_API_KEY: ${JUPITER_API_KEY:-}
       MOONARCH_SOLANA_RPC_URL: ${MOONARCH_SOLANA_RPC_URL:-}
       MOONARCH_SCREEN_INTERVAL: ${MOONARCH_SCREEN_INTERVAL:-5s}
-    volumes: [control:/var/lib/moonarch-control]
+    volumes:
+      - control:/var/lib/moonarch-control
+      - ../../keeper:/run/moonarch-keeper:ro
     networks: [storage, terminal]
     ports: ["127.0.0.1:8180:8180"]
     healthcheck:

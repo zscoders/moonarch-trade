@@ -111,6 +111,7 @@ export type Desk = {
     action: string;
     score: number;
     reason: string;
+    at: string;
   }[];
   localDecisions: number;
   budget: {
@@ -433,10 +434,16 @@ export function Trades({
   const selected = rows.find((p) => p.id === inspected);
   const updatedAt = selected?.lastQuote?.at ?? selected?.valuedAt;
   const exitMarket = selected?.lastQuote?.market ?? selected?.exitMarket;
+  const latestDecision = desk?.decisions?.[0];
   let emptyMessage = "No active trades in this session.";
   if (closed) {
     emptyMessage = "No reconciled exits in this session.";
-
+  } else if (desk?.fault) {
+    emptyMessage = `Entries are blocked. Engine fault: ${desk.fault.replaceAll("_", " ").toLowerCase()}.`;
+  } else if (desk && desk.state !== "RUNNING") {
+    emptyMessage = `No active trades. The ${desk.mode === "PAPER" ? "Paper" : "Live Market"} engine is ${desk.state.replaceAll("_", " ").toLowerCase()}. Open Auto Trade to resume entries.`;
+  } else if (latestDecision?.action === "WAIT" && latestDecision.policy === desk?.strategy) {
+    emptyMessage = `No active trades. Latest entry decision at ${quoteTime(latestDecision.at)}: WAIT (${latestDecision.reason.replaceAll("_", " ").toLowerCase()}).`;
   } else if (desk?.strategy === paperStrategies[0] && desk.state === "RUNNING" && screeningCounts?.candidates === 0) {
     const { rejected, scanning } = screeningCounts;
     emptyMessage = rejected

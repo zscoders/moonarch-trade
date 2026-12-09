@@ -70,11 +70,8 @@ func (s Screener) captureHolders(ctx context.Context, ep string, c shield.Candid
 	if seedErr == nil && len(keys) > 0 {
 		vault := ""
 		pool := e.Chain.Values[c.Pair.PairAddress]
-		p, ok := shield.DecodePool(pool)
-		if c.Pair.DexID == "orca" {
-			p, ok = shield.DecodeWhirlpool(pool, c.Pair)
-		}
-		if ok && p.Base == mint && p.Quote == c.Pair.QuoteToken.Address {
+		p, ok := screenPool(pool, c.Pair)
+		if ok {
 			vault = p.BaseVault
 		}
 		if vault != "" && !slices.Contains(keys[:min(len(keys), accountReadLimit(ep)-1)], vault) {
@@ -94,7 +91,7 @@ func (s Screener) captureHolders(ctx context.Context, ep string, c shield.Candid
 	h, err = rpc.largest(ctx, ep, mint, program, minSlot)
 	if err != nil {
 		e.Issues["largest"] = IssueCode(err)
-		if p, ok := shield.DecodePool(e.Chain.Values[c.Pair.PairAddress]); ok && p.Base == mint && p.Quote == c.Pair.QuoteToken.Address {
+		if p, ok := screenPool(e.Chain.Values[c.Pair.PairAddress], c.Pair); ok && c.Pair.DexID == "pumpswap" {
 			h, err = rpc.creatorHoldings(ctx, ep, p, c.Pair.PairAddress, e.Chain)
 		}
 	}

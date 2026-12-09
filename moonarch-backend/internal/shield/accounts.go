@@ -136,6 +136,7 @@ type PoolState struct {
 	UnprovenReserves                                bool
 	FeeOffset                                       uint64
 	Boost, PendingFees                              uint64
+	reversed                                        bool // Vaults follow the displayed pair; fees and instruction order remain native.
 }
 
 func DecodePool(a *Account) (PoolState, bool) {
@@ -176,6 +177,17 @@ func DecodePool(a *Account) (PoolState, bool) {
 	}
 	return p, true
 }
+
+// ForPair aligns mint and vault identities with the token being screened.
+func (p PoolState) ForPair(pair Pair) (PoolState, bool) {
+	if p.Quote == pair.BaseToken.Address && p.Base == pair.QuoteToken.Address {
+		p.Base, p.Quote = p.Quote, p.Base
+		p.BaseVault, p.QuoteVault = p.QuoteVault, p.BaseVault
+		p.reversed = true
+	}
+	return p, p.Base == pair.BaseToken.Address && p.Quote == pair.QuoteToken.Address && p.Base != p.Quote && p.BaseVault != p.QuoteVault
+}
+
 func allZero(b []byte) bool {
 	for _, x := range b {
 		if x != 0 {
@@ -225,6 +237,9 @@ func poolChecks(r *Report, c Candidate, e Evidence) (PoolState, bool) {
 	if (usesFeeModel && p.UnprovenReserves && !fundedBoost) || (!usesFeeModel && p.Unsupported) {
 		r.gate("Pool", "UNKNOWN", "POOL_VARIANT", "This Pool uses a virtual reserve or an unsupported operating mode.")
 	}
+	if r.RuleVersion == Version {
+		p, _ = p.ForPair(c.Pair)
+	}
 	if p.Base != r.Mint || p.Quote != c.Pair.QuoteToken.Address || p.Base == p.Quote || p.BaseVault == p.QuoteVault {
 		r.gate("Pool", "RISK", "POOL_IDENTITY", "Pool mints or vault identities disagree with the discovery record.")
 		return p, false
@@ -235,15 +250,8 @@ func poolChecks(r *Report, c Candidate, e Evidence) (PoolState, bool) {
 		r.gate("Pool", "UNKNOWN", "POOL_VAULTS", "Both funded, pool-controlled vaults must be verified.")
 		return p, false
 	}
-	if fundedBoost {
-		if quoteUnits <= p.PendingFees || p.Boost > quoteUnits-p.PendingFees {
-			r.gate("Pool", "RISK", "BOOST_EXCEEDS_FUNDED_RESERVES", "Pricing boost exceeds the fee-adjusted real quote vault.")
-		} else {
-			r.gate("Pool", "PASS", "BOOST_BOUNDED", "Verified pricing boost is covered by the fee-adjusted quote vault.")
-			checkFundedDepth(r, p.Quote, chain.Values[p.QuoteVault], quoteUnits-p.PendingFees, e.NativeReference, baseMark(r, baseUnits, e))
-		}
-	} else if usesFeeModel && p.FeeOffset != 0 {
-		checkFeeOffsetDepth(r, p, chain.Values[p.QuoteVault], quoteUnits, e.NativeReference, baseMark(r, baseUnits, e))
+	if fundedBoost || (usesFeeModel && p.FeeOffset != 0) {
+		checkPumpDepth(r, p, e, baseUnits, quoteUnits)
 	}
 	lp, supply, lpOK := readMint(chain.Values[p.LP])
 	if !lpOK || p.Issued == 0 || supply > p.Issued || string(lp.MintAuthority) != strconv.Quote(r.Pool) || string(lp.FreezeAuthority) != "null" || len(lp.Extensions) > 0 {

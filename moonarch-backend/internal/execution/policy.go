@@ -209,6 +209,20 @@ func (p localProvider) validate(ctx context.Context, a Approval, o Order, tx *so
 	if err := validateMessage(a, o, tx); err != nil {
 		return err
 	}
+	if err := p.checkFeeAndBlockhash(ctx, a.FeeCap, o.LastValidBlockHeight, tx); err != nil {
+		return err
+	}
+	var sim struct{ Value *struct{ Err jsonNull } }
+	if err := p.rpcCall(ctx, "simulateTransaction", []any{o.Transaction, map[string]any{"encoding": "base64", "commitment": "confirmed", "sigVerify": false, "replaceRecentBlockhash": false}}, &sim); err != nil {
+		return err
+	}
+	if sim.Value == nil || sim.Value.Err != explicitNull {
+		return errors.New("simulation failed or incomplete")
+	}
+	return nil
+}
+
+func (p localProvider) checkFeeAndBlockhash(ctx context.Context, feeCap int64, heightLimit uint64, tx *sol.Transaction) error {
 	var valid struct{ Value bool }
 	if err := p.rpcCall(ctx, "isBlockhashValid", []any{tx.Message.RecentBlockhash.String(), map[string]string{"commitment": "confirmed"}}, &valid); err != nil {
 		return err
@@ -217,7 +231,7 @@ func (p localProvider) validate(ctx context.Context, a Approval, o Order, tx *so
 	if err := p.rpcCall(ctx, "getBlockHeight", []any{map[string]string{"commitment": "confirmed"}}, &height); err != nil {
 		return err
 	}
-	if !valid.Value || height == 0 || o.LastValidBlockHeight <= height || o.LastValidBlockHeight-height > 200 {
+	if !valid.Value || height == 0 || heightLimit <= height || heightLimit-height > 200 {
 		return ErrPolicy
 	}
 	msg, err := tx.Message.MarshalBinary()
@@ -228,15 +242,8 @@ func (p localProvider) validate(ctx context.Context, a Approval, o Order, tx *so
 	if err = p.rpcCall(ctx, "getFeeForMessage", []any{base64.StdEncoding.EncodeToString(msg), map[string]string{"commitment": "confirmed"}}, &fee); err != nil {
 		return err
 	}
-	if fee.Value == nil || *fee.Value <= 0 || *fee.Value > a.FeeCap {
+	if fee.Value == nil || *fee.Value <= 0 || *fee.Value > feeCap {
 		return ErrPolicy
-	}
-	var sim struct{ Value *struct{ Err jsonNull } }
-	if err = p.rpcCall(ctx, "simulateTransaction", []any{o.Transaction, map[string]any{"encoding": "base64", "commitment": "confirmed", "sigVerify": false, "replaceRecentBlockhash": false}}, &sim); err != nil {
-		return err
-	}
-	if sim.Value == nil || sim.Value.Err != explicitNull {
-		return errors.New("simulation failed or incomplete")
 	}
 	return nil
 }

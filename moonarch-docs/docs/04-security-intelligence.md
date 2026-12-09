@@ -65,3 +65,13 @@ Discovery walks the Raydium volume ranking and the Orca pool catalogue independe
 The organic-buy check uses one-hour organic buy volume divided by total buy volume. Both directional totals must be fresh. When Jupiter supplies organic buys and omits organic sells, the buy ratio is measurable and the combined organic share stays absent. Invalid organic amounts or an absent buy numerator still block. The organic-buy floor is 60%.
 
 For PumpSwap pools with a recognized fee offset or bounded boost, the evaluator can mark both funded vaults from the finalized bank. The base mark requires a fresh one-USDC buy and linked reverse quote at the minimum received quantity. Base-side credit is capped at the funded quote-side USD value. Accrued fees and virtual reserves receive zero credit. The 50 bps impact limit on each leg, 150 bps round-trip limit and cap-dependent depth floor still apply. Historical reports replay with their recorded rule.
+
+## AR-Shield v7 PumpSwap mint order
+
+DEX Screener can display the on-chain PumpSwap quote mint as the traded token. The screener matches both mint addresses, maps each vault to its mint and interprets wallet buys and creator sales from the traded token's perspective. It deducts accrued fees from the on-chain quote vault before valuing either side. A replay with missing vault accounts reports that evidence as unverified.
+
+### Open-position warnings
+
+Paper, Shadow and wallet trading compare fresh observations of the same pool against the entry snapshot. A decline of at least 15% in both token reserves requests a full exit. A change in USD price alone cannot trigger this rule. The screen queue revisits held pools once their latest screen is over ten seconds old. One turn in eight prioritizes other available work. Provider latency and the number of open pools affect the actual interval.
+
+The VPS vault persists the exit reason when Shield blocks a held pool, when the latest security evidence expires, or when the reserve warning fires. A missing quote leaves the position open. The worker retries a full sale with a fresh minimum and may use another supported pool for the held mint. Finalized balance changes distinguish a fill from a warning or a submitted signature. [Historical observations and fork tests](../../audit-solana-2026-12-09.md)

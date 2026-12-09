@@ -202,59 +202,7 @@ func (s Simulator) entry(ctx context.Context, q Quoter) error {
 			return err
 		}
 	}
-	decision := paper.Assess(d.Report, d.Evidence, smart, time.Now().UTC())
-	// The sampler records its own buys. AR-S2 always requires the causal model's BUY.
-	strictAtScreen := paper.Assess(d.Report, d.Evidence, smart, d.Evidence.DecisionAt)
-	sample := strategy == paper.SamplePolicy || (strategy == paper.CandidatePolicy && !strictAtScreen.InProfile())
-	if sample {
-		decision = paper.Decision{Reason: "ENTRY_GATE", Components: map[string]int{}}
-		if paper.SampleProbe(d.Report, d.Evidence) && paper.SampleReady(d.Report, d.Evidence, time.Now()) {
-			decision.Reason = "QUALIFIED"
-		}
-	}
-	momentumTrial := strategy == paper.CandidatePolicy && prediction.String == "BUY" && reason.String == "PAPER_MOMENTUM_TRIAL"
-	if strategy == paper.CandidatePolicy && decision.InProfile() {
-		_, strict := screeningProbe(d.Evidence, mint)
-		switch {
-		case d.Report.Features["maxImpactBps"] > shield.MaxEntryImpactBps:
-			decision.Reason = "PRICE_IMPACT"
-		case !strict:
-			decision.Reason = "ENTRY_GATE"
-		case prediction.String == "BUY" && paper.EarlyPool(d.Evidence):
-			if reason.String == "EARLY_MOMENTUM" {
-				decision.Reason = "QUALIFIED"
-			} else {
-				decision.Reason = "EARLY_POOL_SUPPORT"
-			}
-		case momentumTrial:
-			if d.Evidence.Pair.PriceChange["h1"] > 0 && d.Report.Features["netVolumeFlow1h"] > 0 {
-				_, ok := paper.MomentumEntryQuotes(d.Evidence.Quotes[0], d.Evidence.Quotes[1], mint, paper.Notional, d.Evidence.DecisionAt, d.Evidence.Pair.PriceChange["m5"])
-				if ok {
-					decision.Reason = "QUALIFIED"
-					break
-				}
-			}
-			decision.Reason = "RISK_OR_EDGE"
-		case prediction.String == "BUY" && (reason.String == "QUALIFIED" || reason.String == "PAPER_MODEL_TRIAL"):
-			decision.Reason = "QUALIFIED"
-		case (prediction.String == "WAIT" || prediction.String == "BLOCK") && reason.String != "" && reason.String != "QUALIFIED":
-			decision.Reason = reason.String
-		default:
-			decision.Reason = "INVALID_PREDICTION"
-		}
-	}
-	if d.Replay != "VERIFIED" {
-		decision.Reason = "REPLAY_UNVERIFIED"
-	}
-	var signal string
-	if sample {
-		signal = paper.SampleSignal(d.Evidence)
-	} else if d.Evidence.Trace != nil && len(d.Evidence.Trace.Transaction.Signatures) > 0 {
-		signal = d.Evidence.Trace.Transaction.Signatures[0]
-	}
-	if signal == "" && decision.Reason == "QUALIFIED" {
-		decision.Reason = "MISSING_SIGNAL"
-	}
+	decision, sample, momentumTrial, signal := assessStrategy(d, strategy, prediction, reason, smart)
 	var reviewedModel *string
 	if aiEnabled && decision.Reason == "QUALIFIED" {
 		if !reviewResult.Valid {
@@ -435,4 +383,61 @@ func capitalGate(ctx context.Context, tx *sql.Tx, session string) (string, error
 		return "LOSS_STREAK", nil
 	}
 	return "", nil
+}
+
+func assessStrategy(d SecurityDetail, strategy string, prediction, reason sql.NullString, smart bool) (paper.Decision, bool, bool, string) {
+	decision := paper.Assess(d.Report, d.Evidence, smart, time.Now().UTC())
+	// The sampler records its own buys. AR-S2 always requires the causal model's BUY.
+	strictAtScreen := paper.Assess(d.Report, d.Evidence, smart, d.Evidence.DecisionAt)
+	sample := strategy == paper.SamplePolicy || (strategy == paper.CandidatePolicy && !strictAtScreen.InProfile())
+	if sample {
+		decision = paper.Decision{Reason: "ENTRY_GATE", Components: map[string]int{}}
+		if paper.SampleProbe(d.Report, d.Evidence) && paper.SampleReady(d.Report, d.Evidence, time.Now()) {
+			decision.Reason = "QUALIFIED"
+		}
+	}
+	momentumTrial := strategy == paper.CandidatePolicy && prediction.String == "BUY" && reason.String == "PAPER_MOMENTUM_TRIAL"
+	if strategy == paper.CandidatePolicy && decision.InProfile() {
+		_, strict := screeningProbe(d.Evidence, d.Report.Mint)
+		switch {
+		case d.Report.Features["maxImpactBps"] > shield.MaxEntryImpactBps:
+			decision.Reason = "PRICE_IMPACT"
+		case !strict:
+			decision.Reason = "ENTRY_GATE"
+		case prediction.String == "BUY" && paper.EarlyPool(d.Evidence):
+			if reason.String == "EARLY_MOMENTUM" {
+				decision.Reason = "QUALIFIED"
+			} else {
+				decision.Reason = "EARLY_POOL_SUPPORT"
+			}
+		case momentumTrial:
+			if d.Evidence.Pair.PriceChange["h1"] > 0 && d.Report.Features["netVolumeFlow1h"] > 0 {
+				_, ok := paper.MomentumEntryQuotes(d.Evidence.Quotes[0], d.Evidence.Quotes[1], d.Report.Mint, paper.Notional, d.Evidence.DecisionAt, d.Evidence.Pair.PriceChange["m5"])
+				if ok {
+					decision.Reason = "QUALIFIED"
+					break
+				}
+			}
+			decision.Reason = "RISK_OR_EDGE"
+		case prediction.String == "BUY" && (reason.String == "QUALIFIED" || reason.String == "PAPER_MODEL_TRIAL"):
+			decision.Reason = "QUALIFIED"
+		case (prediction.String == "WAIT" || prediction.String == "BLOCK") && reason.String != "" && reason.String != "QUALIFIED":
+			decision.Reason = reason.String
+		default:
+			decision.Reason = "INVALID_PREDICTION"
+		}
+	}
+	if d.Replay != "VERIFIED" {
+		decision.Reason = "REPLAY_UNVERIFIED"
+	}
+	var signal string
+	if sample {
+		signal = paper.SampleSignal(d.Evidence)
+	} else if d.Evidence.Trace != nil && len(d.Evidence.Trace.Transaction.Signatures) > 0 {
+		signal = d.Evidence.Trace.Transaction.Signatures[0]
+	}
+	if signal == "" && decision.Reason == "QUALIFIED" {
+		decision.Reason = "MISSING_SIGNAL"
+	}
+	return decision, sample, momentumTrial, signal
 }

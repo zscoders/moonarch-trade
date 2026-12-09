@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"moonarch-backend/internal/execution"
 	"runtime/metrics"
 	"strconv"
 	"time"
@@ -15,6 +16,10 @@ import (
 )
 
 func New(store workspace.Store, key string, auth GoogleAuth) *fiber.App {
+	return NewWithVault(store, key, auth, nil, false)
+}
+
+func NewWithVault(store workspace.Store, key string, auth GoogleAuth, vault *execution.VaultMarket, keeperReady bool) *fiber.App {
 	started := time.Now().UTC()
 	app := fiber.New(fiber.Config{AppName: "moonarch.trade", ReadTimeout: 5 * time.Second, WriteTimeout: workspace.AIReviewTimeout + 5*time.Second, IdleTimeout: 30 * time.Second, BodyLimit: 4096})
 	app.Use(func(c fiber.Ctx) error { c.Set("Cache-Control", "no-store"); return c.Next() })
@@ -201,7 +206,7 @@ func New(store workspace.Store, key string, auth GoogleAuth) *fiber.App {
 	})
 	aiRoutes(app, workspace.NewAIIntegration(store, key), key)
 	paperRoutes(app, store, key, auth)
-	walletRoutes(app, store, key, auth.origin)
+	walletRoutes(app, store, key, auth.origin, vault, keeperReady)
 	return app
 }
 

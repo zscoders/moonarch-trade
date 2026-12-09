@@ -430,10 +430,11 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
           <Select
             aria-label="Engine mode"
             value={mode}
-            onChange={(e) => select(e.target.value as Mode)}
+            onChange={(e) => e.target.value === "PHANTOM" ? router.push("/wallet#phantom-mainnet") : select(e.target.value as Mode)}
           >
             <option value="PAPER">Paper</option>
-            <option value="SHADOW">Live Market</option>
+            <option value="SHADOW">Live Market (simulation)</option>
+            <option value="PHANTOM">Solana mainnet · Phantom</option>
           </Select>
         </Field>
         <Field>

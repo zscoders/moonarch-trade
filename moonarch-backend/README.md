@@ -168,3 +168,7 @@ python3 services/qualification/drill.py
 ```
 
 The [qualification decision](../moonarch-docs/docs/adr/0007-qualification.md) records the machine used, measured limits and open release gates.
+
+### Direct Phantom mainnet trading
+
+Wallet → Trade with Phantom uses the address verified by the signed login. Enable this mode with `MOONARCH_PHANTOM_MAINNET_ENABLED=true` in the deployment environment. Keep the wallet page open to approve strategy entries and exits. Reopening the page requires starting the browser session again. [Supported routes, funding and execution limits](../moonarch-docs/docs/07-wallet.md#mainnet-swaps-signed-by-the-connected-phantom)

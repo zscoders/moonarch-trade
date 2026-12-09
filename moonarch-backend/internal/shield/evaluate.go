@@ -225,7 +225,7 @@ func flowChecks(r *Report, p Pair, e Evidence) {
 	r.Features["netVolumeFlow1h"] = (b - v) / (b + v)
 	missingSell := s.SellOrganicVolume == nil
 	invalidSell := !missingSell && (*s.SellOrganicVolume < 0 || *s.SellOrganicVolume > v)
-	if s.BuyOrganicVolume == nil || *s.BuyOrganicVolume < 0 || *s.BuyOrganicVolume > b || b == 0 || invalidSell || (r.RuleVersion != Version && missingSell) {
+	if s.BuyOrganicVolume == nil || *s.BuyOrganicVolume < 0 || *s.BuyOrganicVolume > b || b == 0 || invalidSell || (!usesFundedDepth(r.RuleVersion) && missingSell) {
 		r.gate("Flow", "UNKNOWN", "ORGANIC_UNKNOWN", "Organic volume by side or a positive buy denominator is missing.")
 		return
 	}

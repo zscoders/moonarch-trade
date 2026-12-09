@@ -130,6 +130,17 @@ func (s *Solana) accounts(ctx context.Context, ep string, keys []string, minSlot
 	return a, nil
 }
 
+func screenPool(account *shield.Account, pair shield.Pair) (shield.PoolState, bool) {
+	if pair.DexID == "orca" {
+		return shield.DecodeWhirlpool(account, pair)
+	}
+	p, ok := shield.DecodePool(account)
+	if !ok || pair.DexID != "pumpswap" {
+		return shield.PoolState{}, false
+	}
+	return p.ForPair(pair)
+}
+
 func (s Screener) chain(ctx context.Context, ep string, c shield.Candidate, e *shield.Evidence) error {
 	rpc := s.Solana
 	if err := rpc.verify(ctx, ep); err != nil {
@@ -144,11 +155,8 @@ func (s Screener) chain(ctx context.Context, ep string, c shield.Candidate, e *s
 	e.Chain = a
 	e.ChainProvider = rpcProvider(ep)
 	e.ChainAt = time.Now().UTC()
-	p, supported := shield.DecodePool(a.Values[pool])
-	if c.Pair.DexID == "orca" {
-		p, supported = shield.DecodeWhirlpool(a.Values[pool], c.Pair)
-	}
-	if supported && p.Base == mint && p.Quote == c.Pair.QuoteToken.Address {
+	p, supported := screenPool(a.Values[pool], c.Pair)
+	if supported {
 		extra := p.LP
 		if c.Pair.DexID == "orca" {
 			extra = p.Quote
@@ -169,7 +177,7 @@ func (s Screener) chain(ctx context.Context, ep string, c shield.Candidate, e *s
 			e.WhirlpoolPositions = inventory
 		}
 	}
-	if supported && p.Base == mint {
+	if supported {
 		trace, provider, err := s.poolTrace(ctx, ep, pool)
 		if err != nil {
 			e.Issues["activity"] = IssueCode(err)
