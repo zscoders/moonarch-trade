@@ -10,6 +10,11 @@ import { Skeleton } from "../ui/skeleton";
 
 type Scan = {
   sampleEligible: boolean;
+  momentumScan?: boolean;
+  paperAction?: string;
+  paperReason?: string;
+  liveSignal?: string;
+  liveReason?: string;
   snapshot: string;
   mint: string;
   pool: string;
@@ -43,6 +48,24 @@ const tokenName = (scan: Scan) => scan.symbol || scan.mint.slice(0, 8);
 const gateName = (code: string) => code.toLowerCase().replaceAll("_", " ");
 const evidence = (row: Scan) => "/api/tokens?" + new URLSearchParams({ mint: row.mint, snapshot: row.snapshot });
 
+function paperOutcome(scan: Scan) {
+  switch (scan.paperReason) {
+    case "SLOT_OCCUPIED_AT_SIGNAL": return "Slot occupied at BUY signal";
+    case "NO_ENTRY_RECORDED": return "BUY signal expired without a recorded entry";
+    case "AWAITING_ENTRY": return "BUY signal awaiting entry";
+    case "AR_SHIELD_BLOCK": return "Skipped by AR-Shield";
+  }
+  if (scan.paperAction) return [scan.paperAction, scan.paperReason && gateName(scan.paperReason)].filter(Boolean).join(" · ");
+  if (scan.verdict === "BLOCK" && !scan.sampleEligible) return "Skipped by AR-Shield";
+  return "No AR-S2 result recorded";
+}
+
+function liveOutcome(scan: Scan) {
+  if (scan.verdict !== "PASS") return "Full AR-Shield pass required";
+  if (!scan.liveSignal) return "No AR-S2 signal recorded";
+  return [scan.liveSignal, scan.liveReason && gateName(scan.liveReason)].filter(Boolean).join(" · ");
+}
+
 const ScreenRow = memo(function ScreenRow({ scan }: { scan: Scan }) {
   const blocks = scan.gates.filter((gate) => gate.status !== "PASS");
   const first = blocks.find((gate) => gate.status === "RISK") ?? blocks[0];
@@ -53,12 +76,13 @@ const ScreenRow = memo(function ScreenRow({ scan }: { scan: Scan }) {
   return (
     <>
       <tr>
-        <td><strong className="feed-symbol" title={name}>{name}</strong><CopyContract mint={scan.mint} symbol={name} /></td>
+        <td><strong className="feed-symbol" title={name}>{name}</strong><CopyContract mint={scan.mint} symbol={name} />{scan.momentumScan && <small className="feed-meta">Momentum scan</small>}</td>
         <td>
           <button type="button" className="gate-detail" aria-expanded={expanded}
             aria-label={`Inspect screen #${scan.snapshot} for ${name}`} title={reason} onClick={() => setExpanded(!expanded)}>
             <Icon name="chevron" size={12} /><span>{reason}</span>{blocks.length > 1 && <small>+{blocks.length - 1}</small>}
           </button>
+          <small className="feed-meta">PAPER · {paperOutcome(scan)}</small>
           <small className="feed-meta">#{scan.snapshot} · {scan.dex}<time className="inline-time" dateTime={scan.asOf}> · {observed}</time></small>
         </td>
         <td className="feed-shield"><Badge tone={scan.verdict === "PASS" ? "good" : "bad"}>{scan.verdict}</Badge></td>
@@ -66,6 +90,7 @@ const ScreenRow = memo(function ScreenRow({ scan }: { scan: Scan }) {
       </tr>
       {expanded && <tr><td colSpan={4} className="evidence-cell">
         <div className="scan-evidence">
+          <strong>Live AR-S2 · {liveOutcome(scan)}</strong>
           {scan.sampleEligible && <strong>Sample eligible</strong>}
           {blocks.map(gate => <p key={gate.group + gate.code + gate.reason}>
             <strong>{gate.status === "RISK" ? "Risk" : "Unverified"} · {gate.group}</strong> {gate.reason}
@@ -200,6 +225,7 @@ export const Screener = memo(function Screener({ pushed, streaming }: { pushed: 
                   <td>
                     <a className="feed-symbol" title={tokenName(scan)} href={evidence(scan)} target="_blank" rel="noreferrer" aria-label={"View " + tokenName(scan) + " screening evidence"}>{tokenName(scan)} ↗</a>
                     <CopyContract mint={scan.mint} symbol={tokenName(scan)} />
+                    <small className="feed-meta">PAPER · {paperOutcome(scan)}</small>
                   </td>
                   <td title={scan.dex + " · " + time.format(new Date(scan.pairAt!)) + " WIB"}>{scan.marketCapUsd == null ? "—" : marketCap.format(scan.marketCapUsd)}</td>
                   <td className="green">{scan.change5mPct == null ? "—" : change.format(scan.change5mPct) + "%"}</td>

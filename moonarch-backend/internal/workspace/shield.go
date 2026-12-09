@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sync"
 	"time"
 
 	"moonarch-backend/internal/paper"
@@ -34,6 +35,14 @@ func decodeDiscovery(c *shield.Candidate, raw []byte) {
 // Work is selected from the Phase 1 archive. Competing readers may overlap;
 // the previous snapshot ID makes committing the same refresh idempotent.
 func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, error) {
+	return s.screenNext(ctx, reader, false)
+}
+func (s Store) screenNext(ctx context.Context, reader SecurityReader, momentum bool) (bool, error) {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
 	var c shield.Candidate
 	var raw []byte
 	var prev int64
@@ -46,7 +55,7 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
 	const volatileScreen = `SELECT s.id FROM research_exit_inputs i
  JOIN token_security_snapshots s ON s.id=i.screen_id
  JOIN research_exit_quotes q ON q.screen_id=i.screen_id AND q.quantity=i.quantity::numeric AND q.issue=''
- WHERE (SELECT coalesce(max(id),0)%8 FROM token_security_snapshots)=4
+ WHERE (SELECT slot FROM turn)=4
  AND EXISTS(SELECT 1 FROM paper_engine WHERE state='RUNNING' AND strategy=$9)
  AND i.observed_at BETWEEN now()-interval '30 minutes' AND now()-interval '5 minutes'
  AND s.rule_version=$1 AND (s.sample_eligible OR s.report->>'verdict'='PASS')
@@ -63,7 +72,15 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
 	const stopProceeds = screenCost + paper.Fee - (screenCost+49)/50
 	// On the existing candidate turn, refresh recently eligible pools in age order.
 	// Retain one retry after a miss. All decisions still use the new capture.
-	err := s.DB.QueryRowContext(ctx, `WITH turn AS MATERIALIZED (SELECT coalesce(max(id),0)%8 AS slot FROM token_security_snapshots),
+	var row *sql.Row
+	if momentum {
+		var claimed bool
+		if err := tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(64721,37)").Scan(&claimed); err != nil || !claimed {
+			return false, err
+		}
+		row = tx.QueryRowContext(ctx, momentumPool, paper.CandidatePolicy)
+	} else {
+		row = tx.QueryRowContext(ctx, `WITH turn AS MATERIALIZED (`+rotationTurn+`),
  recent_paper_candidates AS MATERIALIZED (
  SELECT discovery,max(id) AS last_candidate FROM token_security_snapshots
  WHERE (SELECT slot FROM turn)=6 AND rule_version=$1 AND (sample_eligible OR report->>'verdict'='PASS')
@@ -133,7 +150,9 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
   BETWEEN now()-interval '5 minutes' AND now() AND flow.last_trend>coalesce(p.observed_at,'-infinity'::timestamptz)) IS TRUE DESC,
  (turn.slot%2=1 AND e.payload->>'dexId' IN ('pumpswap','orca')) DESC,
  (turn.slot IN (5,7) AND p.id IS NOT NULL) DESC,
- p.observed_at NULLS FIRST,e.sequence LIMIT 1`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion, shield.MaxEntryImpactBps, stopProceeds, paper.CandidatePolicy, exitAdaptiveProfile, shield.FundedDepthVersion).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
+ p.observed_at NULLS FIRST,e.sequence LIMIT 1 FOR NO KEY UPDATE OF e SKIP LOCKED`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion, shield.MaxEntryImpactBps, stopProceeds, paper.CandidatePolicy, exitAdaptiveProfile, shield.FundedDepthVersion)
+	}
+	err = row.Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -141,8 +160,14 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
 		return false, err
 	}
 	decodeDiscovery(&c, raw)
+	if c.Pair.BaseToken.Address != "" {
+		var claimed bool
+		if err := tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(64723,hashtext($1))", c.Pair.BaseToken.Address).Scan(&claimed); err != nil || !claimed {
+			return false, err
+		}
+	}
 	if c.Invalid {
-		return true, s.saveScreen(ctx, c, shield.Evidence{DecisionAt: time.Now().UTC()}, prev)
+		return true, persistScreen(ctx, tx, c, shield.Evidence{DecisionAt: time.Now().UTC()}, prev, momentum)
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 28*time.Second)
 	evidence := reader.Capture(readCtx, c)
@@ -160,14 +185,20 @@ func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, erro
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	return true, s.saveScreen(ctx, c, evidence, prev)
+	return true, persistScreen(ctx, tx, c, evidence, prev, momentum)
 }
 func (s Store) Screen(ctx context.Context, reader SecurityReader, interval time.Duration) {
+	var workers sync.WaitGroup
+	workers.Go(func() { s.screenLoop(ctx, reader, max(10*time.Second, interval), true) })
+	s.screenLoop(ctx, reader, interval, false)
+	workers.Wait()
+}
+func (s Store) screenLoop(ctx context.Context, reader SecurityReader, interval time.Duration, momentum bool) {
 	for ctx.Err() == nil {
-		worked, err := s.screenOne(ctx, reader)
+		worked, err := s.screenNext(ctx, reader, momentum)
 		delay := interval
 		if err != nil && ctx.Err() == nil {
-			slog.Warn("security worker retrying", "error", err)
+			slog.Warn("security worker retrying", "momentum", momentum, "error", err)
 			delay = 15 * time.Second
 		}
 		if !worked {
@@ -181,6 +212,14 @@ func (s Store) Screen(ctx context.Context, reader SecurityReader, interval time.
 	}
 }
 func (s Store) saveScreen(ctx context.Context, c shield.Candidate, e shield.Evidence, prev int64) error {
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return persistScreen(ctx, tx, c, e, prev, false)
+}
+func persistScreen(ctx context.Context, tx *sql.Tx, c shield.Candidate, e shield.Evidence, prev int64, momentum bool) error {
 	report := shield.Evaluate(c, e)
 	evidence, err := json.Marshal(e)
 	if err != nil {
@@ -190,17 +229,12 @@ func (s Store) saveScreen(ctx context.Context, c shield.Candidate, e shield.Evid
 	if err != nil {
 		return err
 	}
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
 	// Keep published snapshot watermarks in commit order across API replicas.
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(64721,2)"); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible)
- VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(discovery,rule_version,previous_id) DO NOTHING`, c.Sequence, prev, report.Mint, shield.Version, e.DecisionAt, evidence, raw, paper.SampleProbe(report, e))
+	_, err = tx.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible,momentum_scan,momentum_offset)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $9 THEN (`+momentumOffset+`+1)%8 END) ON CONFLICT(discovery,rule_version,previous_id) DO NOTHING`, c.Sequence, prev, report.Mint, shield.Version, e.DecisionAt, evidence, raw, paper.SampleProbe(report, e), momentum)
 	if err != nil {
 		return err
 	}

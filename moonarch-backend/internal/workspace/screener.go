@@ -13,6 +13,11 @@ import (
 )
 
 type ScreeningObservation struct {
+	MomentumScan   bool          `json:"momentumScan"`
+	PaperAction    string        `json:"paperAction"`
+	PaperReason    string        `json:"paperReason"`
+	LiveSignal     string        `json:"liveSignal"`
+	LiveReason     string        `json:"liveReason"`
 	SampleEligible bool          `json:"sampleEligible"`
 	Snapshot       int64         `json:"snapshot,string"`
 	Mint           string        `json:"mint"`
@@ -134,8 +139,26 @@ FROM volume CROSS JOIN counts`).Scan(&result.AsOf, &result.Through, &result.Scre
   ) u GROUP BY id
 )
 SELECT s.id,s.report,s.evidence->'pair',s.evidence->'pairAt',
-       coalesce(s.evidence#>>'{issues,dex}',''),s.sample_eligible,c.recent,c.fresh
-FROM chosen c JOIN token_security_snapshots s ON s.id=c.id ORDER BY s.id DESC`)
+       coalesce(s.evidence#>>'{issues,dex}',''),s.sample_eligible,c.recent,c.fresh,s.momentum_scan,
+ coalesce(d.action,model.prediction->>'action',''),coalesce(d.reason,CASE
+   WHEN model.prediction->>'action'='BUY' THEN CASE
+     WHEN EXISTS (SELECT 1 FROM paper_positions pos WHERE pos.session_id=pe.session_id
+       AND pos.opened_at<=(model.prediction->>'recordedAt')::timestamptz
+       AND (pos.closed_at IS NULL OR pos.closed_at>(model.prediction->>'recordedAt')::timestamptz))
+       THEN 'SLOT_OCCUPIED_AT_SIGNAL'
+     WHEN s.observed_at<now()-interval '90 seconds' THEN 'NO_ENTRY_RECORDED'
+     ELSE 'AWAITING_ENTRY' END
+   ELSE model.prediction->>'reason' END,''),
+ coalesce(native.prediction->>'action',''),coalesce(native.prediction->>'reason','')
+FROM chosen c JOIN token_security_snapshots s ON s.id=c.id
+LEFT JOIN paper_engine pe ON pe.mode='PAPER'
+LEFT JOIN paper_decisions d ON d.session_id=pe.session_id AND d.screen_id=s.id AND d.policy=$1
+LEFT JOIN paper_screen_checkpoint ck ON ck.screen_id=s.id
+LEFT JOIN paper_checkpoint_predictions fixed ON fixed.screen_id=s.id AND fixed.run_id=ck.run_id AND fixed.prediction->>'mint'=s.mint
+LEFT JOIN paper_screen_model nm ON nm.screen_id=s.id
+LEFT JOIN research_predictions native ON native.screen_id=s.id AND native.run_id=nm.run_id AND native.prediction->>'mint'=s.mint
+CROSS JOIN LATERAL (SELECT CASE WHEN ck.run_id IS NULL THEN native.prediction ELSE fixed.prediction END prediction) model
+ORDER BY s.id DESC`, paper.CandidatePolicy)
 	if err != nil {
 		return result, err
 	}
@@ -146,7 +169,7 @@ FROM chosen c JOIN token_security_snapshots s ON s.id=c.id ORDER BY s.id DESC`)
 		var report, pair, pairAt []byte
 		var issue string
 		var recent, fresh bool
-		if err = rows.Scan(&id, &report, &pair, &pairAt, &issue, &row.SampleEligible, &recent, &fresh); err != nil {
+		if err = rows.Scan(&id, &report, &pair, &pairAt, &issue, &row.SampleEligible, &recent, &fresh, &row.MomentumScan, &row.PaperAction, &row.PaperReason, &row.LiveSignal, &row.LiveReason); err != nil {
 			return result, err
 		}
 		if err = json.Unmarshal(report, &row); err != nil {

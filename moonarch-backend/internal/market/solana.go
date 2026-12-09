@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -20,7 +21,8 @@ const signatureLimit = 128
 type Solana struct {
 	client    *http.Client
 	endpoints []string
-	verified  map[string]bool // owned by the one HTTP ingestion worker
+	verifyMu  sync.Mutex
+	verified  map[string]bool
 	wsURL     string
 }
 
@@ -95,6 +97,8 @@ type signatureRow struct {
 }
 
 func (s *Solana) verify(ctx context.Context, endpoint string) error {
+	s.verifyMu.Lock()
+	defer s.verifyMu.Unlock()
 	if !s.verified[endpoint] {
 		var genesis string
 		if err := s.rpc(ctx, endpoint, "getGenesisHash", []any{}, &genesis); err != nil {

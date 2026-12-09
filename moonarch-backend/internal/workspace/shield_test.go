@@ -428,3 +428,69 @@ func TestFirstScreenOfNewLaunchUsesNextEvenTurn(t *testing.T) {
 	screen("ordinary")
 	screen("other-fresh")
 }
+
+func TestMomentumWorkerSharesPoolClaimAndPreservesRotation(t *testing.T) {
+	ctx, open := testSchema(t)
+	s := Store{DB: open()}
+	defer s.DB.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO market_events(source,event_key,kind,observed_at,payload)
+ SELECT 'discovery',symbol,'pool.discovered',now(),jsonb_build_object('chainId','solana','dexId','pumpswap',
+ 'baseToken',jsonb_build_object('symbol',symbol,'address',symbol),'marketCap',350000,
+ 'priceChange',jsonb_build_object('m5',pct),'txns','{"m5":{"buys":10,"sells":5}}'::jsonb)
+ FROM (VALUES ('quiet',-2),('rising',8)) x(symbol,pct)`)
+	check(err)
+	read := captureFunc(func(c shield.Candidate) shield.Evidence { return shield.Evidence{DecisionAt: time.Now().UTC()} })
+	if worked, err := s.screenNext(ctx, read, true); err != nil || worked {
+		t.Fatalf("no active AR-S2 slot: worked=%v error=%v", worked, err)
+	}
+	_, err = s.DB.ExecContext(ctx, `UPDATE paper_engine SET state='RUNNING',strategy=$1 WHERE mode='PAPER'`, paper.CandidatePolicy)
+	check(err)
+	started := make(chan string, 1)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.screenNext(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
+			started <- c.Pair.BaseToken.Symbol
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return shield.Evidence{DecisionAt: time.Now().UTC()}
+		}), true)
+		done <- err
+	}()
+	select {
+	case sym := <-started:
+		if sym != "rising" {
+			close(release)
+			t.Fatal(sym)
+		}
+	case err := <-done:
+		t.Fatalf("momentum candidate not captured: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	other, err := s.screenNext(ctx, read, true)
+	var baseline string
+	worked, baseErr := s.screenOne(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
+		baseline = c.Pair.BaseToken.Symbol
+		return shield.Evidence{DecisionAt: time.Now().UTC()}
+	}))
+	close(release)
+	check(<-done)
+	if err != nil || other || baseErr != nil || !worked || baseline != "quiet" {
+		t.Fatalf("worker overlap: %v %v, rotation %s %v", other, err, baseline, baseErr)
+	}
+	var turn, extra int
+	check(s.DB.QueryRowContext(ctx, rotationTurn).Scan(&turn))
+	check(s.DB.QueryRowContext(ctx, "SELECT count(*) FROM token_security_snapshots WHERE momentum_scan").Scan(&extra))
+	if turn != 1 || extra != 1 {
+		t.Fatalf("rotation turn %d and momentum screens %d", turn, extra)
+	}
+}

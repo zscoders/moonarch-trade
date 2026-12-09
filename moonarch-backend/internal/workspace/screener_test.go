@@ -102,3 +102,48 @@ func TestScreenerCountsEventsAndRanksLatestFreshPairs(t *testing.T) {
 		t.Fatalf("watch ranking: %+v", v.Watchlist)
 	}
 }
+
+func TestScannerSeparatesPaperEntryFromLiveModelSignal(t *testing.T) {
+	ctx, open := testSchema(t)
+	db := open()
+	defer db.Close()
+	store := Store{DB: db}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := db.ExecContext(ctx, `INSERT INTO research_runs(id,screen_through,quote_through,created_at,report,artifact)
+ VALUES ('local-training',0,0,now()-interval '1 hour','{"manifest":{"policy":"AR-S2/micro-candidate-1"}}','{}');
+ INSERT INTO paper_model_checkpoints VALUES ('fixed','test','{}','{}');
+ INSERT INTO paper_model_activations VALUES(now()-interval '1 hour','fixed')`)
+	check(err)
+	var id int64
+	check(db.QueryRowContext(ctx, `WITH e AS (INSERT INTO market_events(source,event_key,kind,observed_at,payload)
+ VALUES ('discovery','m','pool.discovered',now(),'{}') RETURNING sequence)
+ INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,momentum_scan)
+ SELECT sequence,0,'m',$1,now(),'{}','{"mint":"m","verdict":"PASS"}',true FROM e RETURNING id`, shield.Version).Scan(&id))
+	_, err = db.ExecContext(ctx, `INSERT INTO paper_checkpoint_predictions VALUES ('fixed',$1,
+ jsonb_build_object('mint','m','action','BUY','reason','PAPER_MODEL_TRIAL','recordedAt',now()))`, id)
+	check(err)
+	_, err = db.ExecContext(ctx, `INSERT INTO research_predictions VALUES ('local-training',$1,'{"mint":"m","action":"WAIT","reason":"RISK_OR_EDGE"}')`, id)
+	check(err)
+	screen := func() ScreeningObservation {
+		t.Helper()
+		got, err := store.ScreeningActivity(ctx)
+		check(err)
+		return got.Recent[0]
+	}
+	r := screen()
+	if !r.MomentumScan || r.PaperReason != "AWAITING_ENTRY" || r.LiveSignal != "WAIT" || r.LiveReason != "RISK_OR_EDGE" {
+		t.Fatalf("wrong source of decision: %+v", r)
+	}
+	_, err = db.ExecContext(ctx, `INSERT INTO paper_decisions(screen_id,session_id,policy,action,reason,score,components,checkpoint_run)
+ SELECT $1,session_id,'AR-S2/micro-candidate-1','WAIT','STALE_OR_UNECONOMIC_QUOTE',0,'{}','fixed' FROM paper_engine WHERE mode='PAPER'`, id)
+	check(err)
+	r = screen()
+	if r.PaperAction != "WAIT" || r.PaperReason != "STALE_OR_UNECONOMIC_QUOTE" || r.LiveReason != "RISK_OR_EDGE" {
+		t.Fatalf("expected recorded entry check: %+v", r)
+	}
+}
