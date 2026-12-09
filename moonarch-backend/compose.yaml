@@ -18,7 +18,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    volumes: [control:/var/lib/moonarch-control]
+    volumes: [control:/var/lib/moonarch-control, signer-socket:/run/moonarch-signer:ro]
     networks: [storage, terminal]
     environment:
       DATABASE_URL: postgres://moonarch@db/moonarch?sslmode=disable
@@ -32,6 +32,8 @@ services:
       HELIUS_API_KEY: ${HELIUS_API_KEY:-}
       MOONARCH_SOLANA_RPC_URL: ${MOONARCH_SOLANA_RPC_URL:-}
       JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+      MOONARCH_SWAP_SIGNER_SOCKET: ${MOONARCH_SWAP_SIGNER_SOCKET:-}
+      MOONARCH_SWAP_WALLET: ${MOONARCH_SWAP_WALLET:-}
       MOONARCH_LIVE_ENABLED: "false"
       MOONARCH_PHANTOM_MAINNET_ENABLED: ${MOONARCH_PHANTOM_MAINNET_ENABLED:-false}
       MOONARCH_PRIVATE_RPC: ${MOONARCH_PRIVATE_RPC:-}
@@ -43,6 +45,26 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+  swap-signer:
+    profiles: [autonomous]
+    build: .
+    entrypoint: [/usr/local/bin/swap-signer]
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [signer-egress]
+    environment:
+      MOONARCH_SWAP_SIGNER_SOCKET: /run/moonarch-signer/signer.sock
+      MOONARCH_SIGNER_KEY_FILE: /run/signer-private/wallet.json
+      MOONARCH_SIGNER_POLICY_FILE: /run/signer-private/policy.json
+      MOONARCH_SIGNER_STATE_DIR: /var/lib/moonarch-signer-state
+      JUPITER_API_KEY: ${JUPITER_API_KEY:-}
+      MOONARCH_SOLANA_RPC_URL: ${MOONARCH_SOLANA_RPC_URL:-}
+    volumes:
+      - ${MOONARCH_SIGNER_DIRECTORY:-./signer-private}:/run/signer-private:ro
+      - signer-state:/var/lib/moonarch-signer-state
+      - signer-socket:/run/moonarch-signer
   research:
     build:
       context: .
@@ -97,10 +119,13 @@ services:
       MOONARCH_API_URL: http://api:8180
     ports: ["127.0.0.1:${MOONARCH_WEB_PORT:-3100}:3000"]
 networks:
+  signer-egress: {}
   storage:
     internal: true
   terminal: {}
 volumes:
+  signer-state: {}
+  signer-socket: {}
   pgdata: {}
   control: {}
   qualification-evidence: {}

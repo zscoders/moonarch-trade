@@ -206,14 +206,24 @@ func phantomRoute(b routedBuild, t SwapTerms) (sol.Instruction, sol.Instruction,
 }
 
 func (p *PhantomMarket) Prepare(ctx context.Context, t SwapTerms) (PhantomOrder, error) {
+	return p.prepare(ctx, t, 50)
+}
+
+func (p *PhantomMarket) prepare(ctx context.Context, t SwapTerms, slippage int) (PhantomOrder, error) {
 	var out PhantomOrder
+	if slippage < 1 || slippage > 50 {
+		return out, ErrPolicy
+	}
 	if err := p.mainnet(ctx); err != nil {
 		return out, err
 	}
-	args := url.Values{"inputMint": {t.Input}, "outputMint": {t.Output}, "amount": {strconv.FormatInt(t.Amount, 10)}, "taker": {t.Wallet}, "slippageBps": {"50"}, "dexes": {"Whirlpool,Pump.fun Amm"}, "maxAccounts": {"48"}}
+	args := url.Values{"inputMint": {t.Input}, "outputMint": {t.Output}, "amount": {strconv.FormatInt(t.Amount, 10)}, "taker": {t.Wallet}, "slippageBps": {strconv.Itoa(slippage)}, "dexes": {"Whirlpool,Pump.fun Amm"}, "maxAccounts": {"48"}}
 	var b routedBuild
 	if err := p.provider.jupiter.call(ctx, "GET", "/swap/v2/build?"+args.Encode(), nil, &b); err != nil {
 		return out, err
+	}
+	if b.SlippageBps > slippage {
+		return out, ErrPolicy
 	}
 	swap, setup, floor, err := phantomRoute(b, t)
 	if err != nil {

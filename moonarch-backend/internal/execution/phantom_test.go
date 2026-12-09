@@ -227,19 +227,24 @@ func TestPhantomPreflightAndFinalizedReceipt(t *testing.T) {
 		vtx.Message.AccountKeys[0] != payer || vtx.Message.AccountKeys[vtx.Message.Instructions[len(vtx.Message.Instructions)-1].ProgramIDIndex] != program {
 		t.Fatal("invalid vault transaction", err)
 	}
-	built, err := venue.Prepare(context.Background(), terms)
+	signer, _, _, _ := signerFixture(t, wallet, &venue)
+	defer signer.Close()
+	signer.limits.SlippageBPS = 1
+	if _, err := signer.prepare(context.Background(), terms); err == nil {
+		t.Fatal("provider exceeded signer slippage cap")
+	}
+	signer.limits.SlippageBPS = 50
+	built, err := signer.prepare(context.Background(), terms)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(submitted) != 0 {
 		t.Fatal("unsigned transaction submitted")
 	}
-	signed := append([]byte{}, built.Wire...)
-	sig, err := wallet.PrivateKey.Sign(signed[65:])
+	signed, err := signer.sign(context.Background(), hashBytes(built.Wire))
 	if err != nil {
 		t.Fatal(err)
 	}
-	copy(signed[1:65], sig[:])
 	signature, err := VerifyPhantomSignature(terms.Wallet, built.Wire, signed)
 	if err != nil {
 		t.Fatal(err)
@@ -253,6 +258,13 @@ func TestPhantomPreflightAndFinalizedReceipt(t *testing.T) {
 	r, err = venue.Settle(context.Background(), terms, signed, signature, built.Height)
 	if err != nil || r.State != "FILLED" || r.Received != 1_000_607 || r.Fee != 12000 {
 		t.Fatal(r, err)
+	}
+	if err = signer.refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	sellTerms := SwapTerms{Wallet: terms.Wallet, Input: terms.Output, Output: USDC, Pool: terms.Pool, Amount: r.Received, Floor: 1}
+	if err = signer.check(sellTerms, time.Now()); err != nil {
+		t.Fatal("finalized entry did not authorize its exit", err)
 	}
 }
 

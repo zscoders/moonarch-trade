@@ -3,3 +3,4 @@
 .env*
 client_secret_*.json
 *.test
+signer-private

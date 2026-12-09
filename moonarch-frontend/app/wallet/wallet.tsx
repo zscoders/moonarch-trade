@@ -7,6 +7,7 @@ import type { Mode } from "../navigation";
 import { PhantomBalances } from "./phantom-balances";
 import { Skeleton } from "../ui/skeleton";
 
+import { AutonomousTrading, type SignerLimits } from "./autonomous-trading";
 import { VaultTrading } from "./vault-trading";
 import { PhantomTrading, type SigningWallet, type TradingPlan, type WalletExecution } from "./phantom-trading";
 
@@ -47,6 +48,8 @@ type Info = {
   address: string;
   phantomMainnet?: boolean;
   vaultConfigured?: boolean;
+  signerConfigured?: boolean;
+  signerLimits?: SignerLimits | null;
   tradePlan?: TradingPlan;
   phantomHistory?: WalletExecution[];
   watchAddress?: string;
@@ -192,7 +195,10 @@ export function Wallet({ mode }: { mode: Mode }) {
       )}
       {data?.mode === mode && data.address && data.vaultConfigured && <VaultTrading key={"vault"+data.address}
         address={data.address} provider={provider} request={payload => request(mode,payload)} />}
-      {data?.mode === mode && data.address && <PhantomTrading key={data.address + mode}
+      {data?.mode === mode && data.address && (data.signerConfigured || data.tradePlan?.autonomous) && <AutonomousTrading key={"autonomous" + data.address + mode}
+        address={data.address} limits={data.signerLimits} plan={data.tradePlan} history={data.phantomHistory}
+        request={async payload => { const result = await request(mode, payload); refresh(n => n + 1); return result; }} />}
+      {data?.mode === mode && data.address && !data.signerConfigured && !data.tradePlan?.autonomous && <PhantomTrading key={data.address + mode}
         address={data.address} available={!!data.phantomMainnet} plan={data.tradePlan} history={data.phantomHistory}
         provider={provider} request={p => request(mode, p)} />}
       {data?.address && data.depositState === "UNAVAILABLE" && (

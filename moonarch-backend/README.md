@@ -172,3 +172,32 @@ The [qualification decision](../moonarch-docs/docs/adr/0007-qualification.md) re
 ### Direct Phantom mainnet trading
 
 Wallet → Trade with Phantom uses the address verified by the signed login. Enable this mode with `MOONARCH_PHANTOM_MAINNET_ENABLED=true` in the deployment environment. Keep the wallet page open to approve strategy entries and exits. Reopening the page requires starting the browser session again. [Supported routes, funding and execution limits](../moonarch-docs/docs/07-wallet.md#mainnet-swaps-signed-by-the-connected-phantom)
+
+### Autonomous trading with an isolated signer
+
+The optional `swap-signer` service uses the existing Phantom wallet address. The API worker requests validated swaps through a Unix socket and runs independently of browser and login sessions. The signer holds the wallet key in its own container. Its private files and persistent journal are mounted exclusively into that container. It builds Jupiter Whirlpool/PumpSwap transactions itself, verifies on-chain accounts and simulated wallet changes, and fixes both source and destination token accounts to the configured wallet. The existing receipt worker broadcasts persisted signatures and reconciles finalized receipts.
+
+The signer policy specifies the maximum USDC per BUY, signed BUY allowance over a rolling 24 hours, slippage and number of signed transactions over 24 hours. The example uses 1 USDC per BUY, 20 USDC per 24 hours, 50 bps slippage, and 100 transactions including exits. The worker currently sizes BUY orders at 1 USDC. Slippage may be configured from 1 to 50 bps. SELL is restricted to the complete remaining position from a finalized BUY recorded by this signer. Failed or expired signatures conservatively consume the rolling allowance. A new order waits until the previous signature has a terminal chain outcome. Receipt mismatches halt signing. One transaction slot is reserved for an exit when admitting a BUY.
+
+Provision the existing wallet's exported private key directly on the host into `wallet.json`, with owner-only permissions. This file accepts the Phantom base58 private key or a Solana JSON keypair array. Set its owner to the signer container UID 65532. Keep the key out of chat, source control, worker environment, and logs. Place `policy.json`, based on `services/swap-signer/policy.example.json`, beside it and set `wallet` to the same public address. The signer rejects a key/address mismatch. On local Compose the default private directory is `moonarch-backend/signer-private`. On the production release layout it is `~/moonarch-foundation/swap-signer`. An absolute `MOONARCH_SIGNER_DIRECTORY` overrides either path.
+
+For the production release, run `sudo python3 ~/moonarch-foundation/current/install-signer.py` from your own interactive SSH terminal. The helper prompts for the existing public address and then accepts the account private key with terminal echo disabled. It derives the public key independently, checks the address, installs owner-only files and starts the signer and API. Existing key files are preserved. It restores the previous API configuration if activation fails. The final check prints only public limits and the wallet address. After success, start the saved strategy from Wallet.
+
+For manual provisioning, set the following deployment options together with the existing Jupiter and RPC configuration. The socket path and wallet are public configuration values.
+
+```dotenv
+COMPOSE_PROFILES=autonomous
+MOONARCH_SWAP_SIGNER_SOCKET=/run/moonarch-signer/signer.sock
+MOONARCH_SWAP_WALLET=<existing-Phantom-public-address>
+MOONARCH_VAULT_ENABLED=false
+```
+
+Build the API image containing `/usr/local/bin/swap-signer`, then start the `swap-signer` and `api` services with the autonomous profile. Local Compose supports `docker compose --profile autonomous up -d --build swap-signer api web`. Production uses the existing release image and environment files. Keeping `COMPOSE_PROFILES=autonomous` in the deployment environment includes the signer in subsequent release updates. The mainnet browser-signing flag is independent of this worker.
+
+In Wallet, verify the configured Phantom address, select the strategy and rolling BUY budget, then choose **Start autonomous trading**. The displayed signer limits come from the isolated service. Reconnect after the login expires to change controls. The worker continues with the persisted trading plan and displays its last check time. **Stop autonomous trading** prevents new orders. Previously signed orders can still settle, and existing positions remain in the wallet until trading resumes or the owner handles them. Switching between browser and autonomous execution requires stopping the current mode and resolving its pending orders and open positions first.
+
+Retain both PostgreSQL and the private `signer-state` volume across restarts and releases. The signer persists signatures before releasing them and retries the same signature after a lost response. Preserve the journal when restoring backups. Deleting it resets the signer's allowance history and loses its position tracking. A corrupt or inaccessible journal stops signing. The signer socket volume is shared read-only with the API and has no published TCP port. The key and policy mounts are read-only, and the signer container drops all Linux capabilities and prevents privilege escalation.
+
+This isolation limits the API worker's signing interface. A host administrator or an attacker controlling the signer can still control the wallet key. Allowed swaps can also lose money through malicious tokens or manipulated pools. The configured amount and slippage limits bound permitted requests but do not guarantee execution quality or profit. The signer supports one configured wallet per deployment.
+
+Verification uses synthetic keys and private database schemas. `go test -race ./internal/execution` checks recipient restrictions, signer policy and durable signature recovery. With `MOONARCH_TEST_DATABASE_URL` pointing to a disposable PostgreSQL instance, `go test -race -count=1 -run 'TestAutonomousSwapRecoveryAndStop|TestPhantomDirectTrading' ./internal/workspace` exercises BUY, lost signing response, restart, SELL, session independence and stop behavior.

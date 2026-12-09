@@ -9,10 +9,13 @@ import (
 )
 
 type WalletTradePlan struct {
-	Strategy string `json:"strategy"`
-	Budget   int64  `json:"budgetUsdcAtoms"`
-	Enabled  bool   `json:"enabled"`
-	Revision int64  `json:"revision"`
+	Strategy        string     `json:"strategy"`
+	Budget          int64      `json:"budgetUsdcAtoms"`
+	Enabled         bool       `json:"enabled"`
+	Revision        int64      `json:"revision"`
+	Autonomous      bool       `json:"autonomous"`
+	WorkerStatus    string     `json:"workerStatus"`
+	WorkerCheckedAt *time.Time `json:"workerCheckedAt"`
 }
 
 var ErrTradePlan = errors.New("invalid wallet trade plan")
@@ -20,7 +23,7 @@ var ErrPlanChanged = errors.New("wallet trading session changed")
 
 func (s Store) WalletTradePlan(ctx context.Context, subject, wallet string) (*WalletTradePlan, error) {
 	var p WalletTradePlan
-	err := s.DB.QueryRowContext(ctx, "SELECT strategy,budget_usdc,enabled,revision FROM wallet_trade_plans WHERE google_subject=$1 AND wallet=$2", subject, wallet).Scan(&p.Strategy, &p.Budget, &p.Enabled, &p.Revision)
+	err := s.DB.QueryRowContext(ctx, "SELECT strategy,budget_usdc,enabled,revision,autonomous,worker_status,worker_checked_at FROM wallet_trade_plans WHERE google_subject=$1 AND wallet=$2", subject, wallet).Scan(&p.Strategy, &p.Budget, &p.Enabled, &p.Revision, &p.Autonomous, &p.WorkerStatus, &p.WorkerCheckedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -37,11 +40,15 @@ func (s Store) SetPhantomPlan(ctx context.Context, subject, wallet string, p Wal
 	}
 	defer tx.Rollback()
 	if start {
-		err = tx.QueryRowContext(ctx, `INSERT INTO wallet_trade_plans AS plan(google_subject,wallet,strategy,budget_usdc,enabled) VALUES($1,$2,$3,$4,true)
-   ON CONFLICT(wallet) DO UPDATE SET strategy=excluded.strategy,budget_usdc=excluded.budget_usdc,enabled=true,revision=plan.revision+1
-   WHERE plan.google_subject=excluded.google_subject RETURNING revision`, subject, wallet, p.Strategy, p.Budget).Scan(&p.Revision)
+		err = tx.QueryRowContext(ctx, `INSERT INTO wallet_trade_plans AS plan(google_subject,wallet,strategy,budget_usdc,enabled,autonomous,worker_status) VALUES($1,$2,$3,$4,true,$5,'STARTING')
+   ON CONFLICT(wallet) DO UPDATE SET strategy=excluded.strategy,budget_usdc=excluded.budget_usdc,enabled=true,autonomous=excluded.autonomous,worker_status='STARTING',revision=plan.revision+1
+   WHERE plan.google_subject=excluded.google_subject AND (NOT plan.enabled OR plan.autonomous=excluded.autonomous)
+   AND (plan.autonomous=excluded.autonomous OR NOT EXISTS (
+     SELECT 1 FROM phantom_swaps f WHERE f.wallet=plan.wallet AND
+     (f.state IN ('SIGNED','UNCONFIRMED','MISMATCH') OR
+      (f.side='BUY' AND f.state='FILLED' AND NOT EXISTS (SELECT 1 FROM phantom_swaps x WHERE x.parent=f.id AND x.state='FILLED'))))) RETURNING revision`, subject, wallet, p.Strategy, p.Budget, p.Autonomous).Scan(&p.Revision)
 	} else {
-		err = tx.QueryRowContext(ctx, `UPDATE wallet_trade_plans SET enabled=false,revision=revision+1 WHERE google_subject=$1 AND wallet=$2 RETURNING strategy,budget_usdc,revision`, subject, wallet).Scan(&p.Strategy, &p.Budget, &p.Revision)
+		err = tx.QueryRowContext(ctx, `UPDATE wallet_trade_plans SET enabled=false,worker_status='STOPPED',revision=revision+1 WHERE google_subject=$1 AND wallet=$2 RETURNING strategy,budget_usdc,revision,autonomous`, subject, wallet).Scan(&p.Strategy, &p.Budget, &p.Revision, &p.Autonomous)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return p, ErrPlanChanged
@@ -52,6 +59,10 @@ func (s Store) SetPhantomPlan(ctx context.Context, subject, wallet string, p Wal
 	_, err = tx.ExecContext(ctx, "UPDATE phantom_swaps SET state='CANCELLED' WHERE google_subject=$1 AND wallet=$2 AND state='OFFERED'", subject, wallet)
 	if err != nil {
 		return p, err
+	}
+	p.WorkerStatus = "STOPPED"
+	if start {
+		p.WorkerStatus = "STARTING"
 	}
 	p.Enabled = start
 	return p, tx.Commit()

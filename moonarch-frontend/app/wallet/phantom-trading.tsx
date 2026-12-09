@@ -5,7 +5,7 @@ import type { VersionedTransaction } from "@solana/web3.js";
 import { Badge, Button, Card, CardHeader, Field, Input, Note, Select } from "../ui/components";
 import { paperStrategies, strategyName } from "../auto-trade/paper";
 
-export type TradingPlan = { strategy: string; budgetUsdcAtoms: number; revision: number; enabled: boolean };
+export type TradingPlan = { strategy: string; budgetUsdcAtoms: number; revision: number; enabled: boolean; autonomous?: boolean; workerStatus?: string; workerCheckedAt?: string | null };
 export type WalletExecution = { Side: string; Mint: string; State: string; Signature?: string; At: string };
 export type SigningWallet = {
   isPhantom: boolean;

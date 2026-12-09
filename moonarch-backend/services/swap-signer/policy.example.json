@@ -1,0 +1,7 @@
+{
+  "wallet": "REPLACE_WITH_EXISTING_PHANTOM_PUBLIC_ADDRESS",
+  "maxBuyUsdcAtoms": 1000000,
+  "dailyBuyUsdcAtoms": 20000000,
+  "slippageBps": 50,
+  "maxTransactions24h": 100
+}

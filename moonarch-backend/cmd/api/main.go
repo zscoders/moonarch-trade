@@ -116,10 +116,17 @@ func run() error {
 	jupiter := market.Jupiter{CatalogMintPage: store.CatalogMintPage, Client: client, APIKey: os.Getenv("JUPITER_API_KEY")}
 	wake := make(chan struct{}, 1)
 	var workers sync.WaitGroup
-	if os.Getenv("MOONARCH_PHANTOM_MAINNET_ENABLED") == "true" {
+	signer, err := execution.SwapClientFromEnv()
+	if err != nil {
+		return err
+	}
+	if os.Getenv("MOONARCH_PHANTOM_MAINNET_ENABLED") == "true" || signer != nil {
 		venue, err := execution.NewPhantomMarket(os.Getenv("JUPITER_API_KEY"), os.Getenv("MOONARCH_SOLANA_RPC_URL"))
 		if err != nil {
 			return err
+		}
+		if signer != nil {
+			workers.Go(func() { store.RunAutonomousSwaps(ctx, signer, jupiter, venue) })
 		}
 		workers.Go(func() {
 			ticker := time.NewTicker(time.Second)

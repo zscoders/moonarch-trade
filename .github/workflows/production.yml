@@ -132,6 +132,6 @@ jobs:
           printf 'API_IMAGE=%s\nWEB_IMAGE=%s\nRESEARCH_IMAGE=%s\nDB_IMAGE=%s\n' "$API_IMAGE" "$WEB_IMAGE" "$RESEARCH_IMAGE" "$DB_IMAGE" > "$RUNNER_TEMP/images.env"
           printf 'CADDY_IMAGE=%s\nPUBLIC_URL=%s\n' "$CADDY_IMAGE" "$PUBLIC_URL" >> "$RUNNER_TEMP/images.env"
           scp "${opts[@]}" -P "$VPS_PORT" deploy/compose.yaml deploy/activate.sh deploy/trade-log.sh \
-            deploy/moonarch_vault.so deploy/phantom-setup.sh deploy/phantom-enable.sh "$RUNNER_TEMP/moonarch_vault.sha256" \
+            deploy/moonarch_vault.so deploy/phantom-setup.sh deploy/phantom-enable.sh deploy/install-signer.py "$RUNNER_TEMP/moonarch_vault.sha256" \
             "$RUNNER_TEMP/images.env" "${server}:moonarch-foundation/$upload/"
           printf '%s' "$GH_TOKEN" | ssh "${opts[@]}" -p "$VPS_PORT" "$server" "bash 'moonarch-foundation/$upload/activate.sh' '$upload' '$release' '$GITHUB_ACTOR'"
