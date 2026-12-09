@@ -32,10 +32,10 @@ def main():
         raise RuntimeError('Run with sudo from your own interactive SSH terminal.')
     release = Path(__file__).resolve().parent
     root = release.parent.parent
-    if (root / 'current').resolve() != release:
-        raise RuntimeError('Run the helper from the current release.')
     deployment_lock = open(root / 'deploy.lock', 'a')
     fcntl.flock(deployment_lock.fileno(), fcntl.LOCK_EX)
+    if (root / 'current').resolve() != release:
+        raise RuntimeError('Run the helper from the current release.')
     directory = root / 'swap-signer'
     if (directory / 'wallet.json').exists():
         raise RuntimeError('A signer key already exists. Existing key was preserved.')
