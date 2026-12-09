@@ -42,7 +42,7 @@ type Info = {
   privateDeposit?: { address: string; genesis: string; slot: number; lamports: string; usdcAtoms: string } | null;
   mode: Mode;
   address: string;
-  watchAddress: string;
+  watchAddress?: string;
   policy: string;
   preview: Preview | null;
   localExecutions: Entry[] | null;
@@ -167,7 +167,7 @@ export function Wallet({ mode }: { mode: Mode }) {
             {data?.address ? "Disconnect" : "Connect Phantom"}
           </Button>
         </Card>
-        <Card>
+        {data.watchAddress && <Card>
           <CardHeader title="Execution wallet">
             <Badge>WATCH ONLY</Badge>
           </CardHeader>
@@ -176,7 +176,7 @@ export function Wallet({ mode }: { mode: Mode }) {
             {data.watchAddress || "Address unavailable"}
           </p>
           <Note>Preview address only. Keep funds in your own wallet.</Note>
-        </Card>
+        </Card>}
       </div>
       {data?.mode === mode && data.address && (
         <PhantomBalances key={mode + data.address} mode={mode} address={data.address} />
@@ -201,7 +201,7 @@ export function Wallet({ mode }: { mode: Mode }) {
           {message}
         </p>
       )}
-      {mode === "SHADOW" && (
+      {data.watchAddress && mode === "SHADOW" && (
         <Card className="stack">
           <CardHeader title="Jupiter order preview">
             <Button disabled={busy || !data} onClick={() => act("preview")}>
@@ -233,7 +233,7 @@ export function Wallet({ mode }: { mode: Mode }) {
           )}
         </Card>
       )}
-      <Card className="stack">
+      {data.watchAddress && <Card className="stack">
         <CardHeader title="Local execution receipts">
           <Badge>LOCAL CLUSTER</Badge>
         </CardHeader>
@@ -269,7 +269,7 @@ export function Wallet({ mode }: { mode: Mode }) {
         ) : (
           <Empty>No local execution recorded in this database.</Empty>
         )}
-      </Card>
+      </Card>}
     </div>
   );
 }

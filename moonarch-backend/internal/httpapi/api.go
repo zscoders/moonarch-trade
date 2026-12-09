@@ -201,7 +201,7 @@ func New(store workspace.Store, key string, auth GoogleAuth) *fiber.App {
 	})
 	aiRoutes(app, workspace.NewAIIntegration(store, key), key)
 	paperRoutes(app, store, key, auth)
-	walletRoutes(app, store, key)
+	walletRoutes(app, store, key, auth.origin)
 	return app
 }
 

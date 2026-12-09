@@ -7,7 +7,7 @@ export const metadata = { title: "Sign in · moonarch.trade" };
 
 const messages: Record<string, string> = {
   cancelled: "Google sign-in was cancelled. You can try again.",
-  denied: "This Google account does not have access to the workspace.",
+  denied: "A verified Google email is required.",
   expired: "Your sign-in request expired. Start again to continue.",
   failed: "Google sign-in could not be verified. Please try again.",
   unavailable: "The sign-in service is unavailable. Please try again shortly.",
@@ -15,7 +15,7 @@ const messages: Record<string, string> = {
 
 async function SignIn({ searchParams }: PageProps<"/login">) {
   const query = await searchParams;
-  let status: { configured: boolean; authenticated: boolean; loginURL?: string } | undefined;
+  let status: { configured: boolean; authenticated: boolean; operator?: boolean; loginURL?: string } | undefined;
   try {
     const response = await backendFetch(new URL("/v1/auth/session", base()), {
       cache: "no-store", signal: AbortSignal.timeout(3000),
@@ -24,12 +24,12 @@ async function SignIn({ searchParams }: PageProps<"/login">) {
   } catch {
     // The workspace stays locked while the API is offline.
   }
-  if (status?.authenticated) redirect("/auto-trade");
+  if (status?.authenticated) redirect(status.operator ? "/auto-trade" : "/wallet");
   const login = status?.configured && status.loginURL ? new URL(status.loginURL) : null;
   if (login && typeof query.next === "string") login.searchParams.set("next", query.next);
   let message = typeof query.error === "string" && Object.hasOwn(messages, query.error) ? messages[query.error] : "";
   if (!status) message = messages.unavailable;
-  else if (!status.configured) message = "Google sign-in is waiting for operator configuration.";
+  else if (!status.configured) message = "Google sign-in has not been configured yet.";
   return (
     <>
       {login ? <a className="btn google-login" href={login.href} aria-label="Sign in with Google" /> :
@@ -44,8 +44,8 @@ export default function Login(props: PageProps<"/login">) {
     <main className="login-page">
       <section className="login-card" aria-labelledby="login-title">
         <span className="brand-art" role="img" aria-label="moonarch.trade" />
-        <h1 id="login-title">Operator sign-in</h1>
-        <p>Use your authorized Google account to open the trading workspace.</p>
+        <h1 id="login-title">Sign in or register</h1>
+        <p>Continue with Google to create an account or sign in.</p>
         <Suspense fallback={<Skeleton variant="button" label="Checking sign-in" />}>
           <SignIn {...props} />
         </Suspense>

@@ -19,6 +19,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "check-google-config" {
+		if _, err := httpapi.GoogleAuthFromEnv(nil); err != nil {
+			slog.Error("Invalid Google login configuration", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if err := run(); err != nil {
 		slog.Error("API stopped", "error", err)
 		os.Exit(1)

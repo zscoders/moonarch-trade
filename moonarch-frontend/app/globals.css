@@ -473,3 +473,7 @@ tr:last-child td { border-bottom: none; }
 @media (max-width: 540px) {
   .ai-settings .tradecontrols { grid-template-columns: minmax(0, 1fr); }
 }
+
+.account-wallet { width: min(100% - 2rem, 64rem); margin: 2rem auto; }
+.account-wallet > header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1.5rem; }
+.account-wallet .wallet-desk > .grid { grid-template-columns: 1fr; }

@@ -5,8 +5,8 @@ const sessionName = "moonarch_identity";
 const nonceName = "moonarch_challenge";
 async function wallet(req: Request, write: boolean) {
   const host = req.headers.get("host");
-  const scheme = new URL(req.url).protocol;
-  const origin = write ? req.headers.get("origin") : scheme + "//" + host;
+  const publicOrigin = process.env.MOONARCH_PUBLIC_ORIGIN || new URL(req.url).protocol + "//" + host;
+  const origin = write ? req.headers.get("origin") : publicOrigin;
   let url: URL;
   try {
     url = new URL(origin || "");
@@ -14,13 +14,13 @@ async function wallet(req: Request, write: boolean) {
     return Response.json({ code: "ORIGIN_REQUIRED" }, { status: 403 });
   }
   if (
-    !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname) ||
+    url.origin !== publicOrigin ||
     url.host !== host ||
     !["http:", "https:"].includes(url.protocol) ||
     url.origin !== origin ||
     (write && !req.headers.get("content-type")?.startsWith("application/json"))
   ) {
-    return Response.json({ code: "LOCAL_OPERATOR_REQUIRED" }, { status: 403 });
+    return Response.json({ code: "INVALID_WALLET_ORIGIN" }, { status: 403 });
   }
   try {
     const key = await capability();

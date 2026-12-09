@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 umask 077
-root=/opt/moonarch
-settings=/etc/moonarch/production.env
-incoming=${1:?Missing upload directory}
+root="$HOME/moonarch-foundation"
+settings="$root/.env"
+upload=${1:?Missing upload directory}
 release=${2:?Missing release ID}
 actor=${3:?Missing GHCR user}
-[[ "$incoming" =~ ^/opt/moonarch/incoming\.[[:alnum:]]+$ && "$release" =~ ^[a-f0-9]{40}-[0-9]+-[0-9]+$ ]]
+[[ "$upload" =~ ^incoming\.[[:alnum:]]{8}$ && "$release" =~ ^[a-f0-9]{40}-[0-9]+-[0-9]+$ ]]
+incoming="$root/$upload"
 [[ -r "$settings" ]] || { echo "Missing $settings" >&2; exit 1; }
 exec 9>"$root/deploy.lock"
 flock -w 120 9
@@ -69,14 +70,28 @@ healthy() {
     curl -fsS --max-time 10 http://127.0.0.1:3100/api/auth/session >/dev/null
 }
 stack "$target" config --quiet
+previous_operator=''
+if [[ -f "$previous/images.env" ]]; then
+  # Read only the operator identity from the old release's configuration.
+  previous_operator=$(stack "$previous" config --format json | python3 -c \
+    'import json,sys; print(json.load(sys.stdin)["services"]["api"]["environment"].get("MOONARCH_GOOGLE_OPERATOR_EMAIL", "").strip().lower())')
+fi
+preserve_operator() {
+  [[ -n "$previous_operator" ]] || return 0
+  stack "$target" exec -T db psql -X -v ON_ERROR_STOP=1 -v owner="$previous_operator" -U moonarch -d moonarch <<'SQL'
+INSERT INTO local_google_operator (pending_email) VALUES (:'owner') ON CONFLICT (singleton) DO NOTHING;
+SQL
+}
 stack "$target" pull
+# Use the target image's startup validator before recreating a running API.
+stack "$target" run --rm --no-deps -T api check-google-config
 # Start an existing stopped database too. A failed backup aborts before migrations.
 stack "$target" up -d --wait --wait-timeout 90 db
 backup="$root/backups/$release.dump"
 stack "$target" exec -T db pg_dump -U moonarch -d moonarch -Fc > "$backup.partial"
 stack "$target" exec -T db pg_restore --list < "$backup.partial" >/dev/null
 mv "$backup.partial" "$backup"
-if ! healthy "$target"; then
+if ! healthy "$target" || ! preserve_operator; then
   if [[ -f "$previous/images.env" ]]; then
     echo "Release failed. Reapplying previous images using the existing database." >&2
     healthy "$previous" || { echo "Rollback health check failed. Backup: $backup" >&2; exit 1; }

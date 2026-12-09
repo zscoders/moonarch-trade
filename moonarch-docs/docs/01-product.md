@@ -1,6 +1,6 @@
 # Product requirements
 ## Vision
-moonarch.trade is an independent autonomous on-chain trading terminal for a single operator. Initial scope covers Solana spot with SOL or USDC settlement. The [research profile](../config/research.yaml) uses USD reporting with timestamped asset conversions. No futures, leverage, martingale, guaranteed returns, or automatic top-ups. Future chain support is optional. Default strategy fully exits a position and finds another opportunity; partial exit is an experimental variant only.
+moonarch.trade is an independent autonomous on-chain trading terminal with a shared engine managed by an operator. Users can register with Google and connect a personal Phantom wallet. Initial scope covers Solana spot with SOL or USDC settlement. The [research profile](../config/research.yaml) uses USD reporting with timestamped asset conversions. No futures, leverage, martingale, guaranteed returns, or automatic top-ups. Future chain support is optional. Default strategy fully exits a position and finds another opportunity; partial exit is an experimental variant only.
 
 ## Requirements
 | ID | Requirement | Acceptance |

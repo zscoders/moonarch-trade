@@ -28,7 +28,6 @@ services:
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
       MOONARCH_PUBLIC_ORIGIN: ${MOONARCH_PUBLIC_ORIGIN:-http://localhost:3100}
-      MOONARCH_GOOGLE_OPERATOR_EMAIL: ${MOONARCH_GOOGLE_OPERATOR_EMAIL:-}
       MOONARCH_LISTEN: 0.0.0.0:8180
       MOONARCH_LIVE_ENABLED: "false"
       HELIUS_API_KEY: ${HELIUS_API_KEY:-}
@@ -73,6 +72,7 @@ services:
     volumes: [control:/var/lib/moonarch-control:ro]
     networks: [terminal]
     environment:
+      MOONARCH_PUBLIC_ORIGIN: ${MOONARCH_PUBLIC_ORIGIN:-http://localhost:3100}
       MOONARCH_API_URL: http://api:8180
       MOONARCH_CONTROL_TOKEN_FILE: /var/lib/moonarch-control/key
     ports: ["127.0.0.1:3100:3000"]

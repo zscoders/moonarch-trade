@@ -26,15 +26,22 @@ The root workflow **Release Moonarch** tests the selected main commit, builds th
 
 ### One-time VPS setup
 
-On the Ubuntu VPS, provide `curl` and `flock`. The activation script uses the installed Docker CLI and Compose plugin. If either is missing, it installs the required Ubuntu packages through non-interactive sudo. An existing Docker CE installation uses its own Compose plugin package. The deploy user needs access to the Docker daemon directly or through `sudo -n`. On hosts with restricted sudo, provision Docker and daemon access before the first release. For the existing ubuntu account, provision the directories with:
+The deploy user's home contains the production configuration in `~/moonarch-foundation`. Use Docker Compose v2.20.3 or newer for the root Compose entry point. The activation script can install Docker and the Compose plugin on Ubuntu with non-interactive sudo.
+
+For an existing installation, the first deployment with the home-directory layout imports the readable settings from `/etc/moonarch/production.env`, the releases and backups from `/opt/moonarch`, and the active release pointer. Existing home settings take precedence. The old paths remain as recovery copies. Run subsequent commands from `~/moonarch-foundation`. The Compose project stays `moonarch-production` and reuses the existing PostgreSQL and control volumes.
+
+For a new installation, create the directory with `install -d -m 0700 ~/moonarch-foundation` and create `~/moonarch-foundation/.env` with mode 0600. Use the [production env example](../../deploy/.env.example) for the complete settings. Set the PostgreSQL password on first initialization and keep the same password across releases. Store Helius, Jupiter and Google credentials in that file. Quote values containing dollar signs with dotenv single quotes.
+
+From the project root on the VPS, apply an OAuth configuration change with:
 
 ```sh
-sudo install -d -m 0700 -o ubuntu -g ubuntu /opt/moonarch
-sudo install -d -m 0750 -o root -g ubuntu /etc/moonarch
-sudo -u ubuntu test -f /etc/moonarch/production.env || sudo install -m 0600 -o ubuntu -g ubuntu /dev/null /etc/moonarch/production.env
+cd ~/moonarch-foundation
+sudo docker compose run --rm --no-deps -T api check-google-config &&
+  sudo docker compose up -d --no-deps --wait api
+sudo docker compose ps
 ```
 
-Run the file creation command only on first setup. Populate the file on the VPS with a strong `POSTGRES_PASSWORD`. Use dotenv single quotes for values containing dollar signs. Optional settings are `HELIUS_API_KEY`, `JUPITER_API_KEY`, `MOONARCH_SOLANA_RPC_URL` and `MOONARCH_SCREEN_INTERVAL`. Changing the PostgreSQL password on an existing volume requires updating the database role as well. The production profile starts Paper and read-only market observation with transaction signing locked.
+The Google configuration check is available in API images built with the home-directory deployment. It checks the OAuth credential pair and public origin using the API startup rules. Any verified Google account can register and connect its own wallet. An upgrade imports the previous operator permission into PostgreSQL. See the [account setup](../../moonarch-backend/README.md) for new installations. For an unhealthy API, inspect `sudo docker compose logs --tail=40 api` on the VPS. The API reports the missing setting or a database initialization error. The readiness endpoint is `http://127.0.0.1:8180/readyz`.
 
 ### GitHub settings and release
 
@@ -44,6 +51,6 @@ Each push to `main` runs backend and frontend CI. When both pass, the workflow p
 
 ### Health and recovery
 
-Each deployment takes a PostgreSQL custom-format backup under `/opt/moonarch/backups`, checks its table of contents, and waits for Compose health, API readiness and the terminal scanner proxy before switching `/opt/moonarch/current`. On a failed upgrade the activation script starts the previous release against the existing database. Keep migrations compatible with the previous application release. Database restoration is a separate operator decision. On a failed first release the script stops the applications and preserves PostgreSQL and the backup. Include the backups in the VPS retention and off-host backup policy.
+Each deployment takes a PostgreSQL custom-format backup under `~/moonarch-foundation/backups`, checks its table of contents, and waits for Compose health, API readiness and the terminal scanner proxy before switching `~/moonarch-foundation/current`. On a failed upgrade the activation script starts the previous release against the existing database. Keep migrations compatible with the previous application release. Database restoration is a separate operator decision. On a failed first release the script stops the applications and preserves PostgreSQL and the backup. Include the backups in the VPS retention and off-host backup policy.
 
-For operator access run `ssh -L 3100:127.0.0.1:3100 ubuntu@43.173.38.125`, then open the local terminal. The production database has no published port.
+For operator access run `ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:13100:127.0.0.1:3100 ubuntu@43.173.38.125` from the laptop and open `http://localhost:13100/login`. Set `MOONARCH_PUBLIC_ORIGIN=http://localhost:13100` and register `http://localhost:13100/api/auth/google/callback` on the Google Web application client for this tunnel. The production database has no published port.

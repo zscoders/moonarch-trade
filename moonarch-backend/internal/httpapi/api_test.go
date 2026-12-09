@@ -45,7 +45,7 @@ func TestPortfolioStreamSnapshotAndUpdates(t *testing.T) {
 }
 
 func TestModeAndMethodBoundary(t *testing.T) {
-	s := &testSessions{token: strings.Repeat("a", 43), email: "operator@gmail.com", expires: time.Now().Add(time.Hour)}
+	s := &testSessions{subject: "fixture-subject", operator: true, token: strings.Repeat("a", 43), email: "operator@gmail.com", expires: time.Now().Add(time.Hour)}
 	app := New(workspace.Store{}, "", configuredAuth(t, s))
 	for _, tc := range []struct {
 		method, path string

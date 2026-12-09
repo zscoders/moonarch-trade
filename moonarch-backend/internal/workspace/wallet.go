@@ -36,14 +36,14 @@ func WalletOrigin(origin string) bool {
 	case "localhost", "127.0.0.1", "::1":
 		return u.Scheme == "http" || u.Scheme == "https"
 	}
-	return false
+	return u.Scheme == "https"
 }
 
-func (s Store) Challenge(ctx context.Context, origin, address string) (WalletChallenge, error) {
+func (s Store) Challenge(ctx context.Context, subject, origin, address string) (WalletChallenge, error) {
 	var c WalletChallenge
 	pk, err := sol.PublicKeyFromBase58(address)
 	point, pointErr := new(edwards25519.Point).SetBytes(pk[:])
-	if err != nil || pointErr != nil || !bytes.Equal(point.Bytes(), pk[:]) || new(edwards25519.Point).MultByCofactor(point).Equal(edwards25519.NewIdentityPoint()) == 1 || !WalletOrigin(origin) {
+	if subject == "" || err != nil || pointErr != nil || !bytes.Equal(point.Bytes(), pk[:]) || new(edwards25519.Point).MultByCofactor(point).Equal(edwards25519.NewIdentityPoint()) == 1 || !WalletOrigin(origin) {
 		return c, ErrIdentity
 	}
 	u, _ := url.Parse(origin)
@@ -62,14 +62,14 @@ func (s Store) Challenge(ctx context.Context, origin, address string) (WalletCha
 	if _, err = tx.ExecContext(ctx, "DELETE FROM wallet_logins WHERE expires_at <= now()"); err != nil {
 		return c, err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO wallet_challenges(id,address,origin,message,expires_at) VALUES($1,$2,$3,$4,$5)", c.ID, address, origin, c.Message, c.Expires)
+	_, err = tx.ExecContext(ctx, "INSERT INTO wallet_challenges(id,address,origin,message,expires_at,google_subject) VALUES($1,$2,$3,$4,$5,$6)", c.ID, address, origin, c.Message, c.Expires, subject)
 	if err != nil {
 		return c, err
 	}
 	return c, tx.Commit()
 }
 
-func (s Store) Login(ctx context.Context, origin, id string, signature []byte) (string, error) {
+func (s Store) Login(ctx context.Context, subject, origin, id string, signature []byte) (string, error) {
 	if _, err := uuid.Parse(id); err != nil || !WalletOrigin(origin) || len(signature) != ed25519.SignatureSize {
 		return "", ErrIdentity
 	}
@@ -79,7 +79,7 @@ func (s Store) Login(ctx context.Context, origin, id string, signature []byte) (
 	}
 	defer tx.Rollback()
 	var address, message string
-	err = tx.QueryRowContext(ctx, `UPDATE wallet_challenges SET consumed=true WHERE id=$1 AND origin=$2 AND NOT consumed AND expires_at>clock_timestamp() RETURNING address,message`, id, origin).Scan(&address, &message)
+	err = tx.QueryRowContext(ctx, `UPDATE wallet_challenges SET consumed=true WHERE id=$1 AND origin=$2 AND google_subject=$3 AND NOT consumed AND expires_at>clock_timestamp() RETURNING address,message`, id, origin, subject).Scan(&address, &message)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrIdentity
 	}
@@ -96,27 +96,27 @@ func (s Store) Login(ctx context.Context, origin, id string, signature []byte) (
 	}
 	token := hex.EncodeToString(secret[:])
 	h := sha256.Sum256([]byte(token))
-	_, err = tx.ExecContext(ctx, "INSERT INTO wallet_logins VALUES($1,$2,$3,now()+interval '30 minutes')", h[:], address, origin)
+	_, err = tx.ExecContext(ctx, "INSERT INTO wallet_logins (token_hash,address,origin,expires_at,google_subject) VALUES($1,$2,$3,now()+interval '30 minutes',$4)", h[:], address, origin, subject)
 	if err != nil {
 		return "", err
 	}
 	return token, tx.Commit()
 }
 
-func (s Store) Identity(ctx context.Context, origin, token string) (string, error) {
+func (s Store) Identity(ctx context.Context, subject, origin, token string) (string, error) {
 	if len(token) != 64 {
 		return "", nil
 	}
 	h := sha256.Sum256([]byte(token))
 	var address string
-	err := s.DB.QueryRowContext(ctx, "SELECT address FROM wallet_logins WHERE token_hash=$1 AND origin=$2 AND expires_at>now()", h[:], origin).Scan(&address)
+	err := s.DB.QueryRowContext(ctx, "SELECT address FROM wallet_logins WHERE token_hash=$1 AND origin=$2 AND google_subject=$3 AND expires_at>now()", h[:], origin, subject).Scan(&address)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
 	return address, err
 }
-func (s Store) Logout(ctx context.Context, origin, token string) error {
+func (s Store) Logout(ctx context.Context, subject, origin, token string) error {
 	h := sha256.Sum256([]byte(token))
-	_, err := s.DB.ExecContext(ctx, "DELETE FROM wallet_logins WHERE token_hash=$1 AND origin=$2", h[:], origin)
+	_, err := s.DB.ExecContext(ctx, "DELETE FROM wallet_logins WHERE token_hash=$1 AND origin=$2 AND google_subject=$3", h[:], origin, subject)
 	return err
 }

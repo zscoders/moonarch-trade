@@ -6,7 +6,7 @@ import (
 	"crypto/subtle"
 	"errors"
 	"net/http"
-	"net/mail"
+
 	"net/url"
 	"os"
 	"strings"
@@ -30,23 +30,22 @@ const (
 
 type operatorSessions interface {
 	CreateOperatorSession(context.Context, string, string, string, time.Time, bool) error
-	OperatorSession(context.Context, string, string) (string, error)
+	OperatorSession(context.Context, string) (workspace.Account, error)
 	RevokeOperatorSession(context.Context, string) error
 }
 
 type GoogleAuth struct {
-	sessions                operatorSessions
-	oauth                   *oauth2.Config
-	verifier                *oidc.IDTokenVerifier
-	flow                    *securecookie.SecureCookie
-	origin, email, probeKey string
+	sessions         operatorSessions
+	oauth            *oauth2.Config
+	verifier         *oidc.IDTokenVerifier
+	flow             *securecookie.SecureCookie
+	origin, probeKey string
 }
 
 func GoogleAuthFromEnv(store operatorSessions) (GoogleAuth, error) {
 	auth := GoogleAuth{sessions: store, probeKey: os.Getenv("MOONARCH_PROBE_TOKEN")}
 	id, secret := strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_ID")), strings.TrimSpace(os.Getenv("GOOGLE_CLIENT_SECRET"))
-	email := strings.ToLower(strings.TrimSpace(os.Getenv("MOONARCH_GOOGLE_OPERATOR_EMAIL")))
-	if id == "" && secret == "" && email == "" {
+	if id == "" && secret == "" {
 		return auth, nil
 	}
 	if id == "" || secret == "" {
@@ -61,14 +60,7 @@ func GoogleAuthFromEnv(store operatorSessions) (GoogleAuth, error) {
 	if u.Scheme != "https" && !(u.Scheme == "http" && loopback) {
 		return auth, errors.New("MOONARCH_PUBLIC_ORIGIN must be HTTPS or loopback HTTP")
 	}
-	if email == "" {
-		if !loopback || os.Getenv("MOONARCH_GOOGLE_LOCAL_ENROLLMENT") != "true" {
-			return auth, errors.New("Google login requires MOONARCH_GOOGLE_OPERATOR_EMAIL")
-		}
-	} else if address, err := mail.ParseAddress(email); err != nil || address.Address != email {
-		return auth, errors.New("invalid MOONARCH_GOOGLE_OPERATOR_EMAIL")
-	}
-	auth.origin, auth.email = origin, email
+	auth.origin = origin
 	auth.oauth = &oauth2.Config{ClientID: id, ClientSecret: secret, RedirectURL: origin + authPath + "/callback", Endpoint: endpoints.Google, Scopes: []string{oidc.ScopeOpenID, "email"}}
 	client := &http.Client{Timeout: 5 * time.Second}
 	keys := oidc.NewRemoteKeySet(oidc.ClientContext(context.Background(), client), "https://www.googleapis.com/oauth2/v3/certs")
@@ -151,14 +143,12 @@ func (a GoogleAuth) callback(c fiber.Ctx) error {
 	}
 	// For other email providers Google cannot attest to current ownership of the address.
 	email := strings.ToLower(claims.Email)
-	if !claims.Verified || email == "" || (a.email != "" && (email != a.email || (claims.HostedDomain == "" && !strings.HasSuffix(email, "@gmail.com")))) {
+	if !claims.Verified || email == "" {
 		return redirectTo(c, "/login?error=denied")
 	}
 	session := oauth2.GenerateVerifier()
-	err = a.sessions.CreateOperatorSession(ctx, session, id.Subject, email, time.Now().Add(operatorTTL), a.email == "")
-	if errors.Is(err, workspace.ErrLocalOperatorMismatch) {
-		return redirectTo(c, "/login?error=denied")
-	}
+	authoritativeEmail := claims.HostedDomain != "" || strings.HasSuffix(email, "@gmail.com")
+	err = a.sessions.CreateOperatorSession(ctx, session, id.Subject, email, time.Now().Add(operatorTTL), authoritativeEmail)
 	if err != nil {
 		return redirectTo(c, "/login?error=unavailable")
 	}
@@ -166,26 +156,27 @@ func (a GoogleAuth) callback(c fiber.Ctx) error {
 	return redirectTo(c, f.Next)
 }
 
-func (a GoogleAuth) sessionEmail(ctx context.Context, token string) (string, error) {
+func (a GoogleAuth) account(ctx context.Context, token string) (workspace.Account, error) {
 	if a.oauth == nil || len(token) != 43 {
-		return "", nil
+		return workspace.Account{}, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return a.sessions.OperatorSession(ctx, token, a.email)
+	return a.sessions.OperatorSession(ctx, token)
 }
 
 func (a GoogleAuth) session(c fiber.Ctx) error {
-	email, err := a.sessionEmail(c.Context(), c.Cookies(operatorCookie))
+	account, err := a.account(c.Context(), c.Cookies(operatorCookie))
 	if err != nil {
 		return unavailable(c)
 	}
-	status := fiber.Map{"configured": a.oauth != nil, "authenticated": email != ""}
+	status := fiber.Map{"configured": a.oauth != nil, "authenticated": account.Subject != ""}
 	if a.oauth != nil {
 		status["loginURL"] = a.origin + authPath
 	}
-	if email != "" {
-		status["email"] = email
+	if account.Subject != "" {
+		status["email"] = account.Email
+		status["operator"] = account.Operator
 	}
 	return c.JSON(status)
 }
@@ -219,13 +210,17 @@ func (a GoogleAuth) requireSession(c fiber.Ctx) error {
 			}
 		}
 	}
-	email, err := a.sessionEmail(c.Context(), token)
+	account, err := a.account(c.Context(), token)
 	if err != nil {
 		return unavailable(c)
 	}
-	if email == "" {
+	if account.Subject == "" {
 		return c.Status(401).JSON(fiber.Map{"code": "LOGIN_REQUIRED"})
 	}
+	if !account.Operator && c.Path() != "/v1/wallet" && c.Path() != "/v1/wallet/balances" {
+		return c.SendStatus(403)
+	}
+	c.Locals("account", account)
 	c.Locals(operatorCookie, token)
 	return c.Next()
 }

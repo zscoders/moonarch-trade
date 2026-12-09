@@ -23,6 +23,8 @@ def main():
         # Authenticate the isolated fixture without contacting an external identity provider.
         digest = hashlib.sha256(env["DRILL_SESSION"].encode()).hexdigest()
         compose("exec", "-T", "db", "psql", "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-c",
+                "INSERT INTO google_accounts (google_subject,email) VALUES ('fixture','fixture@gmail.com');"
+                "INSERT INTO local_google_operator (google_subject) VALUES ('fixture');"
                 "INSERT INTO operator_sessions VALUES (decode('" + digest + "','hex'),"
                 "'fixture','fixture@gmail.com',now()+interval '1 hour')")
         # The client shares only the private fixture network. No host port or public egress.

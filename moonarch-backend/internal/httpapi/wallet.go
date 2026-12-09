@@ -38,9 +38,9 @@ func shadowAddress(ctx context.Context, db *sql.DB) (string, error) {
 	err = db.QueryRowContext(ctx, "SELECT address FROM shadow_wallet WHERE singleton").Scan(&address)
 	return address, err
 }
-func walletRoutes(app *fiber.App, s workspace.Store, key string) {
+func walletRoutes(app *fiber.App, s workspace.Store, key, publicOrigin string) {
 	group := app.Group("/v1/wallet", func(c fiber.Ctx) error {
-		if !tokenOK(c.Get("X-Moonarch-Control"), key) || !workspace.WalletOrigin(c.Get("X-Wallet-Origin")) {
+		if !tokenOK(c.Get("X-Moonarch-Control"), key) || publicOrigin == "" || c.Get("X-Wallet-Origin") != publicOrigin {
 			return c.SendStatus(403)
 		}
 		return c.Next()
@@ -55,7 +55,7 @@ func walletRoutes(app *fiber.App, s workspace.Store, key string) {
 		}
 		ctx, cancel := context.WithTimeout(c.Context(), 5*time.Second)
 		defer cancel()
-		address, err := s.Identity(ctx, c.Get("X-Wallet-Origin"), c.Get("X-Wallet-Session"))
+		address, err := s.Identity(ctx, c.Locals("account").(workspace.Account).Subject, c.Get("X-Wallet-Origin"), c.Get("X-Wallet-Session"))
 		if err != nil {
 			return unavailable(c)
 		}
@@ -71,9 +71,15 @@ func walletRoutes(app *fiber.App, s workspace.Store, key string) {
 	group.Get("", func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(c.Context(), 3*time.Second)
 		defer cancel()
-		address, err := s.Identity(ctx, c.Get("X-Wallet-Origin"), c.Get("X-Wallet-Session"))
+		address, err := s.Identity(ctx, c.Locals("account").(workspace.Account).Subject, c.Get("X-Wallet-Origin"), c.Get("X-Wallet-Session"))
 		if err != nil {
 			return unavailable(c)
+		}
+		if mode := c.Query("mode"); mode != "PAPER" && mode != "SHADOW" {
+			return c.SendStatus(403)
+		}
+		if !c.Locals("account").(workspace.Account).Operator {
+			return c.JSON(fiber.Map{"mode": c.Query("mode"), "address": address})
 		}
 		watch, err := shadowAddress(ctx, s.DB)
 		if err != nil {
@@ -89,8 +95,6 @@ CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'PREV
 			} else if !errors.Is(err, sql.ErrNoRows) {
 				return unavailable(c)
 			}
-		} else if c.Query("mode") != "PAPER" {
-			return c.SendStatus(403)
 		}
 		recent := make([]fiber.Map, 0, 5)
 		rows, err := s.DB.QueryContext(ctx, `SELECT i.id::text,i.state,i.signature,r.input_spent::text,r.output_received::text,r.fee_lamports::text FROM local_execution i LEFT JOIN local_execution_receipts r ON r.intent=i.id ORDER BY i.created_at DESC LIMIT 5`)
@@ -129,13 +133,14 @@ CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'PREV
 		if c.Bind().JSON(&v) != nil {
 			return c.SendStatus(400)
 		}
+		account := c.Locals("account").(workspace.Account)
 		origin := c.Get("X-Wallet-Origin")
 		if v.Mode != "PAPER" && v.Mode != "SHADOW" {
 			return c.SendStatus(403)
 		}
 		switch v.Action {
 		case "challenge":
-			challenge, err := s.Challenge(ctx, origin, v.Address)
+			challenge, err := s.Challenge(ctx, account.Subject, origin, v.Address)
 			if errors.Is(err, workspace.ErrIdentity) {
 				return c.SendStatus(400)
 			}
@@ -148,7 +153,7 @@ CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'PREV
 			if err != nil {
 				return c.SendStatus(400)
 			}
-			token, err := s.Login(ctx, origin, v.ID, sig)
+			token, err := s.Login(ctx, account.Subject, origin, v.ID, sig)
 			if errors.Is(err, workspace.ErrIdentity) {
 				return c.Status(401).JSON(fiber.Map{"code": "LOGIN_PROOF_REJECTED"})
 			}
@@ -157,12 +162,12 @@ CASE WHEN status='PENDING' AND created_at<now()-interval '10 seconds' THEN 'PREV
 			}
 			return c.JSON(fiber.Map{"session": token})
 		case "logout":
-			if err := s.Logout(ctx, origin, c.Get("X-Wallet-Session")); err != nil {
+			if err := s.Logout(ctx, account.Subject, origin, c.Get("X-Wallet-Session")); err != nil {
 				return unavailable(c)
 			}
 			return c.JSON(fiber.Map{"disconnected": true})
 		case "preview":
-			if v.Mode != "SHADOW" {
+			if !account.Operator || v.Mode != "SHADOW" {
 				return c.SendStatus(403)
 			}
 			if _, err := uuid.Parse(v.ID); err != nil {

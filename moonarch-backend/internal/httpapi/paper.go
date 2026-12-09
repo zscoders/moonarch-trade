@@ -156,8 +156,8 @@ func paperRoutes(app *fiber.App, s workspace.Store, key string, login GoogleAuth
 			var previous *workspace.Portfolio
 			for {
 				if time.Now().After(checkSession) {
-					email, err := login.sessionEmail(context.Background(), sessionToken)
-					if err != nil || email == "" {
+					account, err := login.account(context.Background(), sessionToken)
+					if err != nil || !account.Operator {
 						return
 					}
 					checkSession = time.Now().Add(15 * time.Second)

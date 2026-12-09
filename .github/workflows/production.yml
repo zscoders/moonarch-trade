@@ -99,8 +99,8 @@ jobs:
                 -o "UserKnownHostsFile=$hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
           server="$VPS_USER@$VPS_HOST"
           upload=$(ssh "${opts[@]}" -p "$VPS_PORT" "$server" 'bash -s' < deploy/prepare-upload.sh)
-          [[ "$upload" =~ ^/opt/moonarch/incoming\.[[:alnum:]]+$ ]]
+          [[ "$upload" =~ ^incoming\.[[:alnum:]]{8}$ ]]
           release="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           printf 'API_IMAGE=%s\nWEB_IMAGE=%s\nRESEARCH_IMAGE=%s\nDB_IMAGE=%s\n' "$API_IMAGE" "$WEB_IMAGE" "$RESEARCH_IMAGE" "$DB_IMAGE" > "$RUNNER_TEMP/images.env"
-          scp "${opts[@]}" -P "$VPS_PORT" deploy/compose.yaml deploy/activate.sh "$RUNNER_TEMP/images.env" "${server}:$upload/"
-          printf '%s' "$GH_TOKEN" | ssh "${opts[@]}" -p "$VPS_PORT" "$server" "bash '$upload/activate.sh' '$upload' '$release' '$GITHUB_ACTOR'"
+          scp "${opts[@]}" -P "$VPS_PORT" deploy/compose.yaml deploy/activate.sh "$RUNNER_TEMP/images.env" "${server}:moonarch-foundation/$upload/"
+          printf '%s' "$GH_TOKEN" | ssh "${opts[@]}" -p "$VPS_PORT" "$server" "bash 'moonarch-foundation/$upload/activate.sh' '$upload' '$release' '$GITHUB_ACTOR'"

@@ -26,44 +26,59 @@ func TestPhantomProof(t *testing.T) {
 	s := Store{db}
 	w := sol.NewWallet()
 	origin := "http://localhost:3100"
-	c, err := s.Challenge(ctx, origin, w.PublicKey().String())
+	const user, other = "google-a", "google-b"
+	for _, subject := range []string{user, other} {
+		if err := s.CreateOperatorSession(ctx, subject+"-session", subject, subject+"@example.com", time.Now().Add(time.Hour), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c, err := s.Challenge(ctx, user, origin, w.PublicKey().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	sig := ed25519.Sign(ed25519.PrivateKey(w.PrivateKey), []byte(c.Message))
-	if _, err = s.Login(ctx, "http://localhost:3101", c.ID, sig); !errors.Is(err, ErrIdentity) {
+	if _, err = s.Login(ctx, user, "http://localhost:3101", c.ID, sig); !errors.Is(err, ErrIdentity) {
 		t.Fatal("wrong origin accepted", err)
+	}
+	if _, err = s.Login(ctx, other, origin, c.ID, sig); !errors.Is(err, ErrIdentity) {
+		t.Fatal("challenge crossed accounts", err)
 	}
 	wrong := append([]byte{}, sig...)
 	wrong[0] ^= 1
-	if _, err = s.Login(ctx, origin, c.ID, wrong); !errors.Is(err, ErrIdentity) {
+	if _, err = s.Login(ctx, user, origin, c.ID, wrong); !errors.Is(err, ErrIdentity) {
 		t.Fatal("bad proof accepted", err)
 	}
-	token, err := s.Login(ctx, origin, c.ID, sig)
+	token, err := s.Login(ctx, user, origin, c.ID, sig)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Login(ctx, origin, c.ID, sig); !errors.Is(err, ErrIdentity) {
+	if _, err = s.Login(ctx, user, origin, c.ID, sig); !errors.Is(err, ErrIdentity) {
 		t.Fatal("reused nonce", err)
 	}
-	addr, err := s.Identity(ctx, origin, token)
+	if err = s.Logout(ctx, other, origin, token); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Identity(ctx, other, origin, token); err != nil || got != "" {
+		t.Fatal("wallet session crossed accounts", err)
+	}
+	addr, err := s.Identity(ctx, user, origin, token)
 	if err != nil || addr != w.PublicKey().String() {
 		t.Fatal("session missing", err)
 	}
-	if err = s.Logout(ctx, origin, token); err != nil {
+	if err = s.Logout(ctx, user, origin, token); err != nil {
 		t.Fatal(err)
 	}
-	if addr, err = s.Identity(ctx, origin, token); err != nil || addr != "" {
+	if addr, err = s.Identity(ctx, user, origin, token); err != nil || addr != "" {
 		t.Fatal("session survived logout", err)
 	}
-	c, err = s.Challenge(ctx, origin, w.PublicKey().String())
+	c, err = s.Challenge(ctx, user, origin, w.PublicKey().String())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = db.ExecContext(ctx, "UPDATE wallet_challenges SET expires_at=now()-interval '1 second' WHERE id=$1", c.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = s.Login(ctx, origin, c.ID, ed25519.Sign(ed25519.PrivateKey(w.PrivateKey), []byte(c.Message))); !errors.Is(err, ErrIdentity) {
+	if _, err = s.Login(ctx, user, origin, c.ID, ed25519.Sign(ed25519.PrivateKey(w.PrivateKey), []byte(c.Message))); !errors.Is(err, ErrIdentity) {
 		t.Fatal("expired nonce accepted", err)
 	}
 }

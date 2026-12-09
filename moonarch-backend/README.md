@@ -12,18 +12,19 @@ Compose binds web and API ports to loopback and places PostgreSQL on a private n
 
 ## Google operator login
 
-Create a **Web application** OAuth client in Google Cloud. Register the frontend origin followed by `/api/auth/google/callback` as an authorized redirect URI. The default Compose URI is `http://localhost:3100/api/auth/google/callback`. For `pnpm dev`, use port 3000. If the Google app is in testing, add the operator as a test user. [Google OpenID Connect setup](https://developers.google.com/identity/openid-connect/openid-connect#appsetup)
+Create a **Web application** OAuth client in Google Cloud. Register the frontend origin followed by `/api/auth/google/callback` as an authorized redirect URI. The default Compose URI is `http://localhost:3100/api/auth/google/callback`. For `pnpm dev`, use port 3000. If the Google app is in testing, add each testing account as a test user. [Google OpenID Connect setup](https://developers.google.com/identity/openid-connect/openid-connect#appsetup)
 
-Set these variables in the ignored `moonarch-backend/.env` for local Compose or in `/etc/moonarch/production.env` on the VPS. Use the exact frontend origin with no trailing slash. Public deployments require HTTPS.
+Set these variables in the ignored `moonarch-backend/.env` for local Compose or in `~/moonarch-foundation/.env` on the VPS. Use the exact frontend origin with no trailing slash. Public deployments require HTTPS.
 
 ```dotenv
 GOOGLE_CLIENT_ID=
 GOOGLE_CLIENT_SECRET=
-MOONARCH_GOOGLE_OPERATOR_EMAIL=
 MOONARCH_PUBLIC_ORIGIN=http://localhost:3100
 ```
 
-For local Compose testing, set `MOONARCH_GOOGLE_LOCAL_ENROLLMENT=true` and leave `MOONARCH_GOOGLE_OPERATOR_EMAIL` empty to bind the first successful Google login to this workspace. This requires a loopback frontend origin. The binding persists across logout and restarts. For a hosted terminal, set the primary, verified Gmail or Google Workspace address in `MOONARCH_GOOGLE_OPERATOR_EMAIL`. After saving local settings, run `docker compose up -d --build api web` from the backend directory and open `/login`. The API exchanges the authorization code and creates an eight-hour session. Signing out revokes it. With no Google credentials the workspace stays locked. Phantom wallet ownership uses its own signature challenge.
+After saving local settings, run `docker compose up -d --build api web` from the backend directory and open `/login`. The first verified Google sign-in registers the account by its Google subject and creates an eight-hour session. Returning users keep their account even when their email changes. Each user can connect Phantom with a signed challenge on the Wallet page. Signing out revokes the Google session.
+
+The operator controls the shared trading engine and integrations. Existing installations retain their enrolled operator. On a new installation, an administrator can reserve that role once for a verified Gmail or Google Workspace address in PostgreSQL with `INSERT INTO local_google_operator (pending_email) VALUES ('operator@example.com') ON CONFLICT (singleton) DO NOTHING;`. At the next sign-in the API binds the role to that Google subject. User registration is independent of this role.
 
 ## Market feeds and replay
 

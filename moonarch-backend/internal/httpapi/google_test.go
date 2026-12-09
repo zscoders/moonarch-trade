@@ -21,25 +21,19 @@ import (
 
 type testSessions struct {
 	token, subject, email string
-	enrolledSubject       string
+	operator              bool
 	expires               time.Time
 }
 
-func (s *testSessions) CreateOperatorSession(_ context.Context, token, subject, email string, expires time.Time, enrollLocal bool) error {
-	if enrollLocal && s.enrolledSubject != "" && s.enrolledSubject != subject {
-		return workspace.ErrLocalOperatorMismatch
-	}
-	if enrollLocal {
-		s.enrolledSubject = subject
-	}
+func (s *testSessions) CreateOperatorSession(_ context.Context, token, subject, email string, expires time.Time, _ bool) error {
 	s.token, s.subject, s.email, s.expires = token, subject, email, expires
 	return nil
 }
-func (s *testSessions) OperatorSession(_ context.Context, token, email string) (string, error) {
-	if s.token == token && (email == s.email || (email == "" && s.enrolledSubject == s.subject)) && time.Now().Before(s.expires) {
-		return s.email, nil
+func (s *testSessions) OperatorSession(_ context.Context, token string) (workspace.Account, error) {
+	if s.token == token && time.Now().Before(s.expires) {
+		return workspace.Account{Subject: s.subject, Email: s.email, Operator: s.operator}, nil
 	}
-	return "", nil
+	return workspace.Account{}, nil
 }
 func (s *testSessions) RevokeOperatorSession(_ context.Context, token string) error {
 	if s.token == token {
@@ -52,7 +46,6 @@ func configuredAuth(t *testing.T, s *testSessions) GoogleAuth {
 	t.Helper()
 	t.Setenv("GOOGLE_CLIENT_ID", "test-client")
 	t.Setenv("GOOGLE_CLIENT_SECRET", "test-only-client-secret")
-	t.Setenv("MOONARCH_GOOGLE_OPERATOR_EMAIL", "operator@gmail.com")
 	t.Setenv("MOONARCH_PUBLIC_ORIGIN", "https://terminal.example")
 	a, err := GoogleAuthFromEnv(s)
 	if err != nil {
@@ -79,12 +72,13 @@ func TestGoogleLogin(t *testing.T) {
 			http.Error(w, "bad exchange", 400)
 			return
 		}
-		claims := map[string]any{"iss": "https://accounts.google.com", "aud": a.oauth.ClientID, "sub": "google-user-123", "nonce": nonce, "exp": time.Now().Add(time.Hour).Unix(), "email": a.email, "email_verified": true}
+		claims := map[string]any{"iss": "https://accounts.google.com", "aud": a.oauth.ClientID, "sub": "google-user-123", "nonce": nonce, "exp": time.Now().Add(time.Hour).Unix(), "email": "operator@gmail.com", "email_verified": true}
 		switch r.FormValue("code") {
 		case "unverified":
 			claims["email_verified"] = false
 		case "other-user":
-			claims["email"] = "other@gmail.com"
+			claims["email"] = "other@example.com"
+			claims["sub"] = "other-subject"
 		case "bad-nonce":
 			claims["nonce"] = "different"
 		case "bad-audience":
@@ -120,7 +114,7 @@ func TestGoogleLogin(t *testing.T) {
 		return res
 	}
 	for _, tc := range []struct{ code, location string }{
-		{"unverified", "/login?error=denied"}, {"other-user", "/login?error=denied"}, {"bad-nonce", "/login?error=failed"}, {"bad-audience", "/login?error=failed"}, {"expired", "/login?error=failed"}, {"ok", "/wallet?mode=SHADOW"},
+		{"unverified", "/login?error=denied"}, {"other-user", "/wallet?mode=SHADOW"}, {"bad-nonce", "/login?error=failed"}, {"bad-audience", "/login?error=failed"}, {"expired", "/login?error=failed"}, {"ok", "/wallet?mode=SHADOW"},
 	} {
 		start := call("GET", "/v1/auth/google?next=%2Fwallet%3Fmode%3DSHADOW", "")
 		loc, err := url.Parse(start.Header.Get("Location"))
@@ -147,7 +141,7 @@ func TestGoogleLogin(t *testing.T) {
 		if res.StatusCode != 303 || res.Header.Get("Location") != tc.location {
 			t.Fatalf("%s: %d %s", tc.code, res.StatusCode, res.Header.Get("Location"))
 		}
-		if tc.code != "ok" {
+		if tc.code != "ok" && tc.code != "other-user" {
 			if s.token != "" {
 				t.Fatal("unexpected session")
 			}
@@ -159,11 +153,18 @@ func TestGoogleLogin(t *testing.T) {
 				session = c
 			}
 		}
-		if session == nil || !session.HttpOnly || !session.Secure || session.Path != "/" || s.subject != "google-user-123" {
+		if session == nil || !session.HttpOnly || !session.Secure || session.Path != "/" || s.subject == "" {
 			t.Fatal("missing operator session")
 		}
-		if call("GET", "/v1/auto-trade/session?mode=unknown", "", session).StatusCode != 400 {
-			t.Fatal("valid session denied")
+		if call("GET", "/v1/auto-trade/session?mode=unknown", "", session).StatusCode != 403 {
+			t.Fatal("member accessed shared operator workspace")
+		}
+		var state struct {
+			Authenticated, Operator bool
+			Email                   string
+		}
+		if err := json.NewDecoder(call("GET", "/v1/auth/session", "", session).Body).Decode(&state); err != nil || !state.Authenticated || state.Operator || state.Email != s.email {
+			t.Fatal("wrong member session", err)
 		}
 		if call("POST", "/v1/auth/logout", "https://other.example", session).StatusCode != 403 {
 			t.Fatal("cross-origin logout")
@@ -193,23 +194,19 @@ func TestMissingGoogleCredentialsLockWorkspace(t *testing.T) {
 	}
 }
 
-func TestGoogleLocalEnrollmentRequiresLoopbackAndOptIn(t *testing.T) {
+func TestGoogleRegistrationOrigins(t *testing.T) {
 	s := &testSessions{}
 	configuredAuth(t, s)
-	t.Setenv("MOONARCH_GOOGLE_OPERATOR_EMAIL", "")
 	for _, tc := range []struct {
-		origin, enrollment string
-		allowed            bool
+		origin string
+		valid  bool
 	}{
-		{"https://terminal.example", "true", false},
-		{"http://localhost:3100", "false", false},
-		{"http://localhost:3100", "true", true},
+		{"https://terminal.example", true}, {"http://localhost:13100", true}, {"http://terminal.example", false}, {"http://localhost:13100/login", false},
 	} {
 		t.Setenv("MOONARCH_PUBLIC_ORIGIN", tc.origin)
-		t.Setenv("MOONARCH_GOOGLE_LOCAL_ENROLLMENT", tc.enrollment)
 		a, err := GoogleAuthFromEnv(s)
-		if (err == nil && a.oauth != nil) != tc.allowed {
-			t.Fatalf("origin %s enrollment %s: %v", tc.origin, tc.enrollment, err)
+		if (err == nil && a.oauth != nil) != tc.valid {
+			t.Fatalf("origin %s: %v", tc.origin, err)
 		}
 	}
 }
