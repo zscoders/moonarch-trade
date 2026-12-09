@@ -52,7 +52,9 @@ func TestVaultKeeperRecoveryAndSecurityExit(t *testing.T) {
 	if err = s.RegisterVault(ctx, "b", owner.String(), program.String(), address.String()); !errors.Is(err, ErrPlanChanged) {
 		t.Fatal("registration isolation", err)
 	}
-	screen := SeedPaperCandidate(t, s, ctx)
+	var bankTime time.Time
+	check(s.DB.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&bankTime))
+	screen := seedPaperCandidateAt(t, s, ctx, bankTime.Add(-2*time.Second))
 	var mint string
 	check(s.DB.QueryRowContext(ctx, "SELECT mint FROM token_security_snapshots WHERE id=$1", screen).Scan(&mint))
 	f := &vaultChainTest{state: execution.VaultState{Address: address.String(), Owner: owner.String()}}
@@ -118,7 +120,9 @@ func TestVaultKeeperRecoveryAndSecurityExit(t *testing.T) {
 	e := detail.Evidence
 	e.Pair.Liquidity.Base = &base
 	e.Pair.Liquidity.Quote = &quote
-	e.DecisionAt = time.Now().UTC()
+	// Keep both snapshots in the past and exercise a JSON timestamp that
+	// rounds up in PostgreSQL while pgx truncates the observed_at parameter.
+	e.DecisionAt = e.DecisionAt.Add(time.Second + 900*time.Nanosecond)
 	e.PairAt = e.DecisionAt
 	check(s.saveScreen(ctx, detail.Discovery, e, screen))
 	var hit bool
@@ -127,7 +131,7 @@ func TestVaultKeeperRecoveryAndSecurityExit(t *testing.T) {
 		t.Fatal("reserve warning missed")
 	}
 	var futureLeak bool
-	check(s.DB.QueryRowContext(ctx, "SELECT reserve_warning($1,$2) IS NOT NULL", screen, e.DecisionAt.Add(-time.Second)).Scan(&futureLeak))
+	check(s.DB.QueryRowContext(ctx, "SELECT reserve_warning($1,$2) IS NOT NULL", screen, e.DecisionAt.Truncate(time.Microsecond)).Scan(&futureLeak))
 	if futureLeak {
 		t.Fatal("future screen used")
 	}

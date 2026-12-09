@@ -475,3 +475,15 @@ func (v *VaultMarket) VerifyNetwork(ctx context.Context) error {
 	v.verified.Store(true)
 	return nil
 }
+
+// CheckKeeper verifies the same finalized program and signer used by the worker.
+// A legacy program is valid for recovery but cannot accept new mandates.
+func (v *VaultMarket) CheckKeeper(ctx context.Context) error {
+	if err := v.VerifyNetwork(ctx); err != nil {
+		return errors.New("could not verify the finalized immutable mainnet program through the configured RPC")
+	}
+	if v.legacy.Load() {
+		return errors.New("the configured program only supports recovery")
+	}
+	return nil
+}

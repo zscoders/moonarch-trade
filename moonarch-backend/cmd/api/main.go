@@ -20,6 +20,25 @@ import (
 )
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "check-phantom-keeper" {
+		if len(os.Args) != 4 || os.Getenv("MOONARCH_VAULT_ENABLED") != "true" || os.Getenv("JUPITER_API_KEY") == "" {
+			slog.Error("Keeper check requires the program and keeper addresses, an enabled keeper, and JUPITER_API_KEY")
+			os.Exit(1)
+		}
+		v, err := execution.VaultFromEnv(true)
+		if err != nil || v == nil || v.Program.String() != os.Args[2] || v.Keeper.String() != os.Args[3] {
+			slog.Error("Check the configured program, keeper public key and mounted keeper file")
+			os.Exit(1)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err = v.CheckKeeper(ctx)
+		cancel()
+		if err != nil {
+			slog.Error("Keeper preflight failed", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) == 2 && os.Args[1] == "check-google-config" {
 		if _, err := httpapi.GoogleAuthFromEnv(nil); err != nil {
 			slog.Error("Invalid Google login configuration", "error", err)

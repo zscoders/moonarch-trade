@@ -22,7 +22,7 @@ if ! command -v solana >/dev/null || ! command -v solana-keygen >/dev/null; then
   install -m 700 "$tmp/solana-release/bin/"{solana,solana-keygen} "$root/tools/agave-2.3.13/"
 fi
 
-for path in "$root/solana/deployer.json" "$root/solana/program-id.json" "$root/keeper/keeper.json"; do
+for path in "$root/solana/deployer.json" "$root/solana/program-id.json" "$root/solana/buffer.json" "$root/keeper/keeper.json"; do
   if [[ ! -e "$path" ]]; then
     solana-keygen new --silent --no-bip39-passphrase --outfile "$path"
   fi

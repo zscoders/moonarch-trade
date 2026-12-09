@@ -77,32 +77,47 @@ bash current/phantom-setup.sh
 export PATH="$PWD/tools/agave-2.3.13:$PATH"
 ```
 
-Save the two printed `MOONARCH_VAULT_*` public addresses in `~/moonarch-foundation/.env`. Leave `MOONARCH_VAULT_ENABLED=false` during preparation. The deployment fee payer needs SOL to publish the program. The keeper needs SOL for swap fees and token account rent. Back up the operator key files securely. User capital stays in each connected Phantom wallet.
+The activation command below saves the two public addresses in `~/moonarch-foundation/.env`. Leave `MOONARCH_VAULT_ENABLED=false` during preparation. The deployment fee payer needs SOL to publish the program. The keeper needs SOL for swap fees and token account rent. Back up the operator key files securely. User capital stays in each connected Phantom wallet.
 
 #### Publish the program once
 
-After review and approval of the program release, fund the printed fee payer and keeper addresses. Check balances from the VPS.
+For the 19,024-byte release, the mainnet RPC on 9 December 2026 returned 0.097520760 SOL for ProgramData (19,069 bytes), 0.000833120 SOL for the program account (36 bytes), and 0.001488440 SOL per classic token account (165 bytes). For a fresh deployment, budget **0.12 SOL for the deployer** including fees and a margin. For a first BUY/SELL test, **0.02 SOL for the keeper** leaves room for the first three token accounts. For one owner using a full 50-USDC allowance across 50 distinct token mints, **0.17 SOL for the keeper** allows for 101 token accounts and approximately 100 swap fees at 0.000013 SOL each. Fund the public addresses printed by setup. The amount required over 24 hours depends on fills, users, new accounts, failed transactions and network fees. Check rent again before sending funds. [Solana rent RPC](https://solana.com/docs/rpc/http/getminimumbalanceforrentexemption)
 
 ```sh
+cd ~/moonarch-foundation
+export PATH="$PWD/tools/agave-2.3.13:$PATH"
+solana rent --url mainnet-beta --keypair solana/deployer.json "$(( $(wc -c < current/moonarch_vault.so) + 45 ))"
+solana rent --url mainnet-beta --keypair solana/deployer.json 36
+solana rent --url mainnet-beta --keypair solana/deployer.json 165
 solana balance --url mainnet-beta "$(solana-keygen pubkey solana/deployer.json)"
 solana balance --url mainnet-beta "$(solana-keygen pubkey keeper/keeper.json)"
 ```
 
-Run the following deployment only for a fresh program ID. It spends the deployment fee payer's SOL. The `--final` flag permanently removes upgrade authority. The API verifies that the finalized program is immutable and matches the reviewed ELF.
+After review and approval, run the following block once for a fresh program ID. It spends the deployer's SOL and permanently removes upgrade authority. The saved buffer keypair lets the CLI reuse the same buffer if an upload is interrupted. After a successful deployment, go directly to keeper activation on subsequent runs.
 
 ```sh
-solana program deploy --url mainnet-beta --keypair solana/deployer.json --program-id solana/program-id.json --final current/moonarch_vault.so
-solana program show --url mainnet-beta --keypair solana/deployer.json "$(solana-keygen pubkey solana/program-id.json)"
+(
+  set -eu
+  cd ~/moonarch-foundation
+  export PATH="$PWD/tools/agave-2.3.13:$PATH"
+  release_dir=$(readlink -f current)
+  cd "$release_dir"
+  sha256sum --check moonarch_vault.sha256
+  cd ~/moonarch-foundation
+  solana program deploy --url mainnet-beta --commitment finalized --use-rpc \
+    --keypair solana/deployer.json --program-id solana/program-id.json \
+    --buffer solana/buffer.json --max-len "$(wc -c < "$release_dir/moonarch_vault.so")" \
+    --final "$release_dir/moonarch_vault.so"
+)
 ```
 
 #### Enable the keeper on the VPS
 
-In `~/moonarch-foundation/.env`, set `MOONARCH_VAULT_ENABLED=true`, retain the verified program and keeper public addresses, and configure `JUPITER_API_KEY` and `MOONARCH_SOLANA_RPC_URL` for the live providers. Only the approved deployment needs this change. Recreate the API from the deployment root using the resolved release directory for the keeper bind mount.
+Set `JUPITER_API_KEY` in `~/moonarch-foundation/.env` and use `MOONARCH_SOLANA_RPC_URL` for your mainnet RPC endpoint. The activation command checks the signer and the finalized immutable program from the API container, writes the program ID, keeper public key and enable flag, then recreates the API and waits for health. On a failed restart it reapplies the previous settings.
 
 ```sh
 cd ~/moonarch-foundation
-release_dir=$(readlink -f current)
-sudo docker compose -p moonarch-production --env-file .env --env-file "$release_dir/images.env" -f "$release_dir/compose.yaml" up -d --no-deps --wait api
+bash current/phantom-enable.sh
 ```
 
 Each registered user opens **Wallet → 24/7 Phantom trading**, selects a strategy and approves a USDC spending limit. The worker discovers signed approvals from PostgreSQL and finalized chain state. Disabling the keeper and recreating the API stops new submissions. Stop in Phantom to disable the mandate on chain. [Wallet authorization and recovery](07-wallet.md#247-phantom-trading)
