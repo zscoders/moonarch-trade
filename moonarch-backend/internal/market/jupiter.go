@@ -14,7 +14,15 @@ import (
 type Jupiter struct {
 	CatalogMintPage func(context.Context, string) ([]string, error)
 	Client          *http.Client
+	DEXClient       *http.Client
 	APIKey          string
+}
+
+func (j Jupiter) dexClient() *http.Client {
+	if j.DEXClient != nil {
+		return j.DEXClient
+	}
+	return j.Client
 }
 
 type observedQuote struct {

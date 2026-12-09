@@ -5,8 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"moonarch-backend/internal/shield"
 )
@@ -131,5 +133,47 @@ func TestScreenRPCFailoverAfterDeniedPrimary(t *testing.T) {
 				t.Fatalf("wrong-network evidence: %+v", e)
 			}
 		})
+	}
+}
+
+func TestCaptureOverlapsSlowDEXAndKeepsQuotesLast(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	flow := make(chan struct{})
+	dexDone := make(chan struct{})
+	dexClient := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host != "api.dexscreener.com" {
+			return nil, errors.New("unexpected provider on DEX client")
+		}
+		select {
+		case <-flow:
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+		close(dexDone)
+		return providerResponse(map[string]any{"pairs": []any{map[string]string{"pairAddress": Pool}}}), nil
+	})}
+	var quoted bool
+	client := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/tokens/v2/search":
+			close(flow)
+		case "/swap/v2/order":
+			select {
+			case <-dexDone:
+				quoted = true
+			default:
+				t.Error("quote preceded DEX observation")
+			}
+		}
+		res := providerResponse(nil)
+		res.StatusCode = http.StatusServiceUnavailable
+		return res, nil
+	})}
+	reader := Screener{Solana: &Solana{}, Jupiter: Jupiter{Client: client, DEXClient: dexClient}}
+	candidate := shield.Candidate{Pair: shield.Pair{PairAddress: Pool, BaseToken: shield.Token{Address: sol}}}
+	e := reader.Capture(ctx, candidate)
+	if e.Issues["dex"] != "" || e.PairAt.IsZero() || e.Pair.PairAddress != Pool || !quoted {
+		t.Fatalf("pair=%s time=%v quoted=%v issues=%v", e.Pair.PairAddress, e.PairAt, quoted, e.Issues)
 	}
 }

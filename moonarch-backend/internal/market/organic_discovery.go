@@ -26,7 +26,7 @@ type OrganicAdmission struct {
 }
 
 func (j Jupiter) Discover(ctx context.Context, cursor Cursor) (Batch, error) {
-	reader := Reader{Client: j.Client}
+	reader := Reader{Client: j.dexClient()}
 	now := time.Now().UTC()
 	listingsDue := now.Unix() >= cursor.ListingsNext
 	rayDue, orcaDue := now.Unix() >= cursor.RaydiumRetry, now.Unix() >= cursor.OrcaRetry
@@ -226,7 +226,7 @@ func (j Jupiter) readOrganicPools(ctx context.Context, now time.Time, offset int
 		allowed[mint] = true
 	}
 	var pairs []json.RawMessage
-	reader := Reader{Client: j.Client}
+	reader := Reader{Client: j.dexClient()}
 	if err = reader.get(ctx, dexURL+"tokens/v1/solana/"+strings.Join(selected, ","), &pairs); err != nil {
 		return nil, offset, err
 	}

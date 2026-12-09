@@ -72,7 +72,7 @@ func (j Jupiter) trendingPools(ctx context.Context, interval string, offset int)
 	if err != nil {
 		return nil, offset, err
 	}
-	resp, err := j.Client.Do(req)
+	resp, err := j.dexClient().Do(req)
 	if err != nil {
 		return nil, offset, Issue("UNAVAILABLE")
 	}

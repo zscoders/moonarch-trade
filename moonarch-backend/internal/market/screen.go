@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"sync"
 	"time"
 
 	"moonarch-backend/internal/shield"
@@ -37,19 +38,19 @@ func (s Screener) Capture(ctx context.Context, c shield.Candidate) shield.Eviden
 			e.Issues[k] = IssueCode(err)
 		}
 	}
-	// Get the provider's cache timestamp as well as its observation.
-	pair, at, err := s.pair(ctx, c)
-	record("dex", err)
-	if err == nil {
-		e.Pair = pair
-		e.PairAt = at
-	}
+	// The DEX read depends only on the discovery. Fetch it while RPC and flow
+	// checks run, then take the linked quotes last to preserve their freshness.
+	var pair shield.Pair
+	var pairAt time.Time
+	var pairErr error
+	var pairRead sync.WaitGroup
+	pairRead.Go(func() { pair, pairAt, pairErr = s.pair(ctx, c) })
 	var stats []shield.TokenStats
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.jup.ag/tokens/v2/search?query="+url.QueryEscape(mint), nil)
 	if s.Jupiter.APIKey != "" {
 		req.Header.Set("x-api-key", s.Jupiter.APIKey)
 	}
-	err = fetch(s.Jupiter.Client, req, &stats)
+	err := fetch(s.Jupiter.Client, req, &stats)
 	if err == nil {
 		err = Issue("MINT_NOT_FOUND")
 		for _, t := range stats {
@@ -69,6 +70,11 @@ func (s Screener) Capture(ctx context.Context, c shield.Candidate) shield.Eviden
 		}
 	}
 	record("chain", chainErr)
+	pairRead.Wait()
+	record("dex", pairErr)
+	if pairErr == nil {
+		e.Pair, e.PairAt = pair, pairAt
+	}
 	e.ReverseAtMinimum = true
 	quotes, attempts, err := s.Jupiter.roundTrip(ctx, mint, e.ReverseAtMinimum)
 	e.JupiterResponses = attempts
@@ -86,7 +92,7 @@ func (s Screener) Capture(ctx context.Context, c shield.Candidate) shield.Eviden
 func (s Screener) pair(ctx context.Context, c shield.Candidate) (shield.Pair, time.Time, error) {
 	var empty shield.Pair
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.dexscreener.com/latest/dex/pairs/solana/"+c.Pair.PairAddress, nil)
-	resp, err := s.Jupiter.Client.Do(req)
+	resp, err := s.Jupiter.dexClient().Do(req)
 	if err != nil {
 		return empty, time.Time{}, Issue("UNAVAILABLE")
 	}

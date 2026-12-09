@@ -112,8 +112,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	reader := market.Reader{Client: client}
-	jupiter := market.Jupiter{CatalogMintPage: store.CatalogMintPage, Client: client, APIKey: os.Getenv("JUPITER_API_KEY")}
+	dexClient := &http.Client{Timeout: 18 * time.Second, CheckRedirect: client.CheckRedirect}
+	reader := market.Reader{Client: dexClient}
+	jupiter := market.Jupiter{CatalogMintPage: store.CatalogMintPage, Client: client, DEXClient: dexClient, APIKey: os.Getenv("JUPITER_API_KEY")}
 	wake := make(chan struct{}, 1)
 	var workers sync.WaitGroup
 	signer, err := execution.SwapClientFromEnv()
