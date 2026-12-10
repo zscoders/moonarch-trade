@@ -56,7 +56,7 @@ prepare_docker </dev/null
 "${docker_cli[@]}" login ghcr.io -u "$actor" --password-stdin >/dev/null
 target="$root/releases/$release"
 mv -T "$incoming" "$target"
-previous=$(readlink -f "$root/current" || true)
+previous=$(readlink -e "$root/current" || true)
 stack() {
   local directory=$1
   shift
@@ -129,3 +129,7 @@ ln -s "$target" "$root/current.$release"
 mv -Tf "$root/current.$release" "$root/current"
 echo "Activated $release"
 bash "$target/trade-log.sh" --install
+# The deploy lock still covers the active container, release history and cleanup.
+research_container=$(stack "$target" ps -q research)
+python3 "$target/retain-research-images.py" "$target" "$previous" "$research_container" "${docker_cli[@]}"
+df -hP "$root"
