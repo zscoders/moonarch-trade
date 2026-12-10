@@ -126,9 +126,30 @@ case "$schema" in
 esac
 apply_pending_migrations() {
   [[ "$schema" == pending ]] || return 0
+  local research_ids research_ips=''
+  local -a readers
+  research_ids=$(stack "$target" ps --status running -q research) || return 1
+  if [[ -n "$research_ids" ]]; then
+    mapfile -t readers <<< "$research_ids"
+    research_ips=$("${docker_cli[@]}" inspect --format '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' "${readers[@]}") || return 1
+  fi
   echo "Draining database readers and applying pending migrations before starting the API"
-  stack "$target" stop research research-observer api &&
-    stack "$target" run --rm --no-deps -T api migrate
+  stack "$target" stop research research-observer api || return 1
+  if [[ -n "$research_ips" ]]; then
+    # PostgreSQL can stay in ClientWrite after its Docker peer is gone.
+    # Only close snapshot exports from the research containers just stopped.
+    stack "$target" exec -T db psql -X -v ON_ERROR_STOP=1 -v research_ips="$research_ips" -U moonarch -d moonarch <<'SQL' || return 1
+SELECT pg_terminate_backend(a.pid, 5000) AS closed_disconnected_export
+FROM pg_stat_activity a
+WHERE a.datname=current_database() AND a.usename=current_user AND a.backend_type='client backend'
+  AND host(a.client_addr)=ANY(string_to_array(:'research_ips', E'\n'))
+  AND a.state='active' AND a.backend_xid IS NULL
+  AND ltrim(a.query) LIKE 'SELECT p.id,p.discovery,m.observed_at,m.payload,p.report,p.evidence - %'
+  AND EXISTS (SELECT 1 FROM pg_locks l WHERE l.pid=a.pid AND l.granted AND l.mode='AccessShareLock'
+              AND l.relation=to_regclass('token_security_snapshots'));
+SQL
+  fi
+  stack "$target" run --rm --no-deps -T api migrate
 }
 if ! apply_pending_migrations || ! healthy "$target" || ! preserve_operator; then
   # A pre-domain release has no ingress service to replace the failed one.
