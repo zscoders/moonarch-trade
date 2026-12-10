@@ -334,7 +334,7 @@ func (s Store) Sources(ctx context.Context) ([]SourceState, error) {
 	rows, err := s.DB.QueryContext(ctx, `SELECT s.source,s.status,s.event_count,s.last_attempt,
 		(SELECT json_build_object('kind',e.kind,'key',e.event_key,'observedAt',e.observed_at,'payload',
 		 CASE WHEN e.source='solana' AND jsonb_typeof(e.payload)='string' THEN (e.payload #>> '{}')::json ELSE (e.payload - 'raw')::json END)
-		 FROM market_events e WHERE e.source=s.source ORDER BY e.sequence DESC LIMIT 1)
+		 FROM market_events e WHERE e.sequence=(SELECT max(latest.sequence) FROM market_events latest WHERE latest.source=s.source))
 		FROM ingestion_sources s ORDER BY s.source`)
 	if err != nil {
 		return nil, err

@@ -339,11 +339,18 @@ func TestMarketChartKeepsRecentObservations(t *testing.T) {
 		{now.Add(-25 * time.Hour), "1"},
 		{old, "2"}, {old.Add(time.Second), "3"},
 		{recent, "4"}, {recent.Add(time.Second), "5"}, {recent.Add(time.Second), "6"},
+		{now.Add(24 * time.Hour), "7"},
 	} {
 		if _, err := db.ExecContext(ctx, `INSERT INTO market_events(source,event_key,kind,observed_at,event_time,payload)
 		VALUES ('dex',$1,'pool.snapshot',$2,$2,jsonb_build_object('priceUsd',$3::text))`, strconv.Itoa(i), sample.at, sample.price); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// A newer observation without a price must not displace a valid bucket point.
+	if _, err := db.ExecContext(ctx, `INSERT INTO market_events(source,event_key,kind,observed_at,event_time,payload)
+	VALUES ('dex','missing-price','pool.snapshot',$1,$1,'{}'),
+	('dex','null-price','pool.snapshot',$1,$1,'{"priceUsd":null}')`, old.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
 	}
 	if _, err := db.ExecContext(ctx, `INSERT INTO market_feed(last_attempt,succeeded,snapshot)
 	VALUES ($1,true,jsonb_build_object('priceUsd','6','observedAt',$1::timestamptz))`, recent.Add(time.Second)); err != nil {

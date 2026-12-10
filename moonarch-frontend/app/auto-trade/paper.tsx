@@ -162,7 +162,7 @@ export function useDesk(
   const [scanner, setScanner] = useState<ScannerReading | null>(null);
   const [market, setMarket] = useState<MarketFeed | null>(null);
   const [portfolio, set] = useState<{
-    desk: Desk; valuations: PricePoint[]; lastEquity?: PricePoint;
+    desk: Desk; valuations: PricePoint[]; lastEquity?: PricePoint; receivedAt: number;
   } | null>(null);
   const [connection, state] = useState("Connecting");
   const [notice, message] = useState("");
@@ -187,6 +187,7 @@ export function useDesk(
     let displayRows: Position[] = [];
     let observations: PricePoint[] = [];
     let lastFrame = 0;
+    let lastPoll = 0;
     function accept(p: Desk) {
       const seq = BigInt(p.sequence),
         at = Date.parse(p.asOf);
@@ -230,8 +231,11 @@ export function useDesk(
           sourceRows = p.rows;
           lastQuotes = nextQuotes;
         }
-        startTransition(() => set({ desk: { ...p, rows: displayRows }, valuations, lastEquity }));
+        const receivedAt = Date.now();
+        startTransition(() => set({ desk: { ...p, rows: displayRows }, valuations, lastEquity, receivedAt }));
+        return true;
       }
+      return false;
     }
     let stream: EventSource;
     let retry: ReturnType<typeof setTimeout> | undefined;
@@ -286,7 +290,7 @@ export function useDesk(
       stream.close();
       streaming = false;
       if (!active) return;
-      state("Reconnecting");
+      state(Date.now() - lastPoll < 12000 ? "Polling" : "Reconnecting");
       clearTimeout(retry);
       // An HTTP error during API restart can close EventSource permanently.
       retry = setTimeout(connect, 3000);
@@ -306,7 +310,10 @@ export function useDesk(
           signal: abort.signal,
         });
         if (!r.ok) throw Error("Portfolio unavailable");
-        accept(await r.json());
+        if (accept(await r.json())) {
+          lastPoll = Date.now();
+          if (!streaming) state("Polling");
+        }
       } catch {
         if (active && !streaming) state("Reconnecting");
       } finally {
@@ -326,6 +333,10 @@ export function useDesk(
   }, [id, mode, includeMarket, includeScanner]);
   const desk = portfolio?.desk;
   const data = desk?.sessionId === id && desk?.mode === mode ? desk : null;
+  const connected = useLiveClock(now =>
+    !!data && !!portfolio && (!now || now - portfolio.receivedAt < 12000),
+    !!data,
+  );
   async function command(
     action: string,
     pos?: Position,
@@ -373,7 +384,7 @@ export function useDesk(
       if (current.current === id) lock(false);
     }
   }
-  return { data, valuations: data ? portfolio?.valuations : undefined, lastEquity: data ? portfolio?.lastEquity : undefined, market, scanner, connection, command, notice, busy };
+  return { data, valuations: data ? portfolio?.valuations : undefined, lastEquity: data ? portfolio?.lastEquity : undefined, market, scanner, connected, connection: data && !connected ? "Disconnected" : connection, command, notice, busy };
 }
 export function Trades({
   desk,

@@ -64,7 +64,7 @@ type Session = {
   signingAllowed: boolean;
   autoCompounding: boolean;
 };
-type Workspace = { sources: SourceState[]; session: Session; feed: MarketFeed };
+type Workspace = { sources: SourceState[] | null; session: Session; feed: MarketFeed | null; unavailable?: string[] };
 const windows = [
   ["m5", "5 min"],
   ["h1", "1 hour"],
@@ -158,7 +158,11 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
         if (data.session.mode !== mode)
           throw new Error("Session mode mismatch");
         if (!controller.signal.aborted) {
-          setResponse(data);
+          setResponse(previous => ({
+            ...data,
+            feed: data.feed ?? (previous?.session.mode === mode ? previous.feed : null),
+            sources: data.sources ?? (previous?.session.mode === mode ? previous.sources : null),
+          }));
           setFailedMode(null);
         }
       } catch {
@@ -207,6 +211,9 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
     growthExit = `$${amount(growth.profitTargetMin)}–$${amount(growth.profitTargetMax)} net`;
   }
   const offline = failedMode === mode;
+  const engineOffline = needsDesk ? !paperDesk.connected && (offline || !!desk) : offline;
+  const feedOffline = offline || !!data?.unavailable?.includes("feed");
+  const sourcesOffline = offline || !!data?.unavailable?.includes("sources");
   const workspacePending = !data && !offline;
   const deskPending = !desk && !offline && paperDesk.connection === "Connecting";
   const stale = useLiveClock(clock =>
@@ -216,7 +223,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
   const marketConnected =
     update && feed === update && paperDesk.connection === "Streaming";
   const status =
-    offline && !marketConnected
+    feedOffline && !marketConnected
       ? "Disconnected"
       : !feed
         ? "Connecting"
@@ -250,7 +257,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
         Number(session.feeReserveUsd)
       : null;
   const state = desk?.state ?? session?.status;
-  const engineState = offline
+  const engineState = engineOffline
     ? "Disconnected"
     : state
       ? ({
@@ -280,7 +287,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
             <span
               className={
                 "dot " +
-                (offline || state !== "RUNNING" ? "idle" : "")
+                (engineOffline || state !== "RUNNING" ? "idle" : "")
               }
             />
             {engineState}
@@ -564,7 +571,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
   );
   const usage = deskPending ? <Card><CardHeader title="AI usage &amp; cost" /><Skeleton label="Loading AI usage" /></Card> : <AiUsage desk={desk} />;
   const ledger = deskPending ? <Card className="stack"><Skeleton variant="table" label="Loading ledger" /></Card> : <PaperLedger desk={desk} />;
-  const feeds = workspacePending ? <Card className="stack"><CardHeader title="Market feeds" /><Skeleton label="Loading market feeds" /></Card> : <Ingestion sources={data?.sources} offline={offline} />;
+  const feeds = workspacePending ? <Card className="stack"><CardHeader title="Market feeds" /><Skeleton label="Loading market feeds" /></Card> : <Ingestion sources={data?.sources ?? undefined} offline={sourcesOffline} />;
 
   function screening(stage: Stage, view: "all" | "lifecycle" | "decisions") {
     return (
@@ -665,8 +672,10 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
       label={label}
       select={select}
       online={
-        offline
+        engineOffline
           ? "API disconnected"
+          : offline || data?.unavailable?.length
+            ? "Market data delayed"
           : session
             ? "Terminal online"
             : "Connecting"
@@ -683,9 +692,9 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
           }
         />
       )}
-      {offline && (
+      {(offline || !!data?.unavailable?.length) && (
         <div className="error" role="alert">
-          Workspace connection lost.
+          {engineOffline ? "Workspace connection lost." : "Some market data is temporarily unavailable."}
           <Button onClick={() => setRefresh((n) => n + 1)}>
             Retry connection
           </Button>

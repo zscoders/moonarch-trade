@@ -118,14 +118,17 @@ func (s Store) Feed(ctx context.Context) (Feed, error) {
 	if err != nil || result.Snapshot == nil {
 		return result, err
 	}
-	// Keep individual recent observations for the intraday chart and compact older history.
+	// Select chart points using the narrow history index before loading JSON payloads.
+	// Keep individual recent observations and compact older history.
 	rows, err := s.DB.QueryContext(ctx, `WITH samples AS (
-  SELECT event_time AS at,payload->>'priceUsd' AS price,sequence,
+  SELECT event_time AS at,sequence,
     CASE WHEN event_time >= now()-interval '1 hour' THEN event_time
       ELSE date_bin('5 minutes',event_time,timestamptz '2000-01-01') END AS bucket
   FROM market_events WHERE source='dex' AND kind='pool.snapshot' AND event_time BETWEEN now()-interval '24 hours' AND now()
-    AND payload->>'priceUsd' IS NOT NULL)
-  SELECT at,price FROM (SELECT DISTINCT ON (bucket) at,price FROM samples ORDER BY bucket,at DESC,sequence DESC) points ORDER BY at`)
+    AND payload->>'priceUsd' IS NOT NULL),
+  points AS MATERIALIZED (SELECT DISTINCT ON (bucket) at,sequence FROM samples ORDER BY bucket,at DESC,sequence DESC)
+  SELECT points.at,(SELECT e.payload->>'priceUsd' FROM market_events e WHERE e.sequence=points.sequence)
+  FROM points ORDER BY points.at`)
 	if err != nil {
 		return result, err
 	}

@@ -12,18 +12,29 @@ export async function GET(request: Request) {
     signal: AbortSignal.timeout(4500),
   };
   try {
-    const [session, feed, sources] = await Promise.all([
+    const results = await Promise.allSettled([
       backendFetch(new URL("/v1/auto-trade/session?mode=" + mode, base()), options),
       backendFetch(new URL("/v1/market/sol-usdc", base()), options),
       backendFetch(new URL("/v1/ingestion/sources", base()), options),
-    ]);
-    if (!session.ok || !feed.ok || !sources.ok)
-      throw new Error("Workspace unavailable");
+    ].map(async pending => {
+      const response = await pending;
+      if (!response.ok) throw new Error("Workspace data unavailable");
+      return response.json();
+    }));
+    // Authentication failures still invalidate the whole response.
+    for (const result of results)
+      if (result.status === "rejected" && result.reason instanceof Response) throw result.reason;
+    const [session, feed, sources] = results;
+    if (session.status === "rejected") throw session.reason;
     return Response.json(
       {
-        session: await session.json(),
-        feed: await feed.json(),
-        sources: await sources.json(),
+        session: session.value,
+        feed: feed.status === "fulfilled" ? feed.value : null,
+        sources: sources.status === "fulfilled" ? sources.value : null,
+        unavailable: [
+          ...(feed.status === "rejected" ? ["feed"] : []),
+          ...(sources.status === "rejected" ? ["sources"] : []),
+        ],
       },
       { headers: { "Cache-Control": "no-store" } },
     );
