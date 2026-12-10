@@ -44,10 +44,16 @@ WITH records AS (
   SELECT s.observed_at AS at, NULL::text AS mode, 'SCREEN' AS event, s.id::text AS id,
          jsonb_build_object('mint',s.mint,'pool',s.report->>'pool','symbol',s.report->>'symbol',
                             'verdict',s.report->>'verdict','sampleEligible',s.sample_eligible,
+                            'screeningStage',CASE WHEN s.preflight_reason<>'' THEN 'EARLY_SKIP' ELSE 'FULL_SCREEN' END,
+                            'skipReason',nullif(s.preflight_reason,''),'providerIssues',nullif(s.issues,'{}'::jsonb),
                             'impactBps',s.report#>'{features,maxImpactBps}',
+                            'riskChecks',ARRAY(SELECT gate->>'code' FROM jsonb_array_elements(s.report->'gates') gate
+                                               WHERE gate->>'status'='RISK'),
+                            'unknownChecks',ARRAY(SELECT gate->>'code' FROM jsonb_array_elements(s.report->'gates') gate
+                                                  WHERE gate->>'status'='UNKNOWN'),
                             'checks',ARRAY(SELECT gate->>'code' FROM jsonb_array_elements(s.report->'gates') gate
                                            WHERE gate->>'status' IN ('RISK','UNKNOWN'))) AS detail
-  FROM (SELECT id,observed_at,mint,report,sample_eligible FROM token_security_snapshots
+  FROM (SELECT id,observed_at,mint,report,sample_eligible,preflight_reason,evidence->'issues' AS issues FROM token_security_snapshots
         WHERE observed_at >= now()-interval '24 hours' ORDER BY id DESC LIMIT 256) s
   UNION ALL
   SELECT c.created_at, e.mode, 'COMMAND', c.request_id::text,
