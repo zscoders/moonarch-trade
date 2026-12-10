@@ -219,7 +219,18 @@ func (s Store) pollOnce(ctx context.Context, source market.Source) (string, erro
 	if err != nil {
 		return "", err
 	}
-	b, readErr := source.Read(readCtx, cp.Cursor)
+	var b market.Batch
+	var readErr error
+	if source.Name == "solana" {
+		var hydrated market.Cursor
+		hydrated, readErr = s.solanaCursor(readCtx, cp.Cursor)
+		if readErr == nil {
+			cp.Cursor = hydrated
+		}
+	}
+	if readErr == nil {
+		b, readErr = source.Read(readCtx, cp.Cursor)
+	}
 	received := time.Now().UTC()
 	writeCtx, stop := context.WithTimeout(ctx, 8*time.Second)
 	defer stop()

@@ -157,7 +157,7 @@ func run() error {
 		addr = "127.0.0.1:8180"
 	}
 	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
-	solana, err := market.NewSolana(client, os.Getenv("MOONARCH_SOLANA_RPC_URL"))
+	solana, err := market.NewSolanaFeed(client, os.Getenv("MOONARCH_SOLANA_RPC_URL"), os.Getenv("HELIUS_API_KEY"))
 	if err != nil {
 		return err
 	}

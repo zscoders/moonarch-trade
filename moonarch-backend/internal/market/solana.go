@@ -18,6 +18,10 @@ const publicRPC = "https://solana-rpc.publicnode.com"
 const mainnetGenesis = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
 const signatureLimit = 128
 
+// RPC permits at most 1,000 signatures. Larger historical pages reduce recovery
+// requests; the current-head poll remains small. Neither mode skips a boundary.
+const backfillSignatureLimit = 1000
+
 type Solana struct {
 	client    *http.Client
 	endpoints []string
@@ -31,7 +35,19 @@ func rpcProvider(endpoint string) string {
 	if endpoint == publicRPC {
 		return "publicnode-mainnet"
 	}
+	if u, err := url.Parse(endpoint); err == nil && u.Hostname() == "mainnet.helius-rpc.com" {
+		return "helius-mainnet"
+	}
 	return "configured-rpc"
+}
+
+// Use the existing Helius credential for the read-only feed when no explicit
+// endpoint was selected. Execution and independent screening keep their config.
+func NewSolanaFeed(client *http.Client, primary, heliusKey string) (*Solana, error) {
+	if primary == "" && heliusKey != "" {
+		primary = "https://mainnet.helius-rpc.com/?api-key=" + url.QueryEscape(heliusKey)
+	}
+	return NewSolana(client, primary)
 }
 
 func NewSolana(client *http.Client, primary string) (*Solana, error) {
@@ -81,6 +97,12 @@ func (s *Solana) rpc(ctx context.Context, endpoint, method string, params any, t
 		if response.Error.Code == 429 {
 			return Issue("RATE_LIMITED")
 		}
+		if response.Error.Code == -32016 {
+			return Issue("RPC_BEHIND")
+		}
+		if response.Error.Code == -32020 {
+			return Issue("RPC_HISTORY_UNAVAILABLE")
+		}
 		return Issue("RPC_ERROR")
 	}
 	if response.ID != 1 || response.JSONRPC != "2.0" || len(response.Result) == 0 || bytes.Equal(response.Result, []byte("null")) || json.Unmarshal(response.Result, target) != nil {
@@ -116,7 +138,14 @@ func (s *Solana) page(ctx context.Context, endpoint string, cursor Cursor) (Batc
 	if err := s.verify(ctx, endpoint); err != nil {
 		return Batch{}, err
 	}
-	cfg := map[string]any{"limit": signatureLimit, "commitment": "finalized"}
+	limit := signatureLimit
+	if cursor.Before != "" {
+		limit = backfillSignatureLimit
+	}
+	cfg := map[string]any{"limit": limit, "commitment": "finalized"}
+	if cursor.HeadSlot != 0 {
+		cfg["minContextSlot"] = cursor.HeadSlot
+	}
 	if cursor.Before != "" {
 		cfg["before"] = cursor.Before
 	}
@@ -124,26 +153,46 @@ func (s *Solana) page(ctx context.Context, endpoint string, cursor Cursor) (Batc
 	if err := s.rpc(ctx, endpoint, "getSignaturesForAddress", []any{Pool, cfg}, &rows); err != nil {
 		return Batch{}, err
 	}
-	if len(rows) > signatureLimit {
+	if len(rows) > limit {
 		return Batch{}, Issue("INVALID_RESPONSE")
 	}
 	result := Batch{Cursor: cursor}
 	next := cursor
 	var oldest string
+	var oldestSlot uint64
 	var metHead bool
+	seen := make(map[string]bool, len(rows))
 	for i, raw := range rows {
 		var row signatureRow
 		if json.Unmarshal(raw, &row) != nil || row.Signature == "" || row.Slot == 0 || row.ConfirmationStatus != "finalized" {
 			return Batch{}, Issue("INVALID_RESPONSE")
 		}
+		if seen[row.Signature] || (i > 0 && row.Slot > oldestSlot) ||
+			(cursor.Before != "" && (row.Signature == cursor.Before || row.Slot > cursor.BeforeSlot)) {
+			return Batch{}, Issue("INVALID_RESPONSE")
+		}
+		seen[row.Signature] = true
 		if row.Signature == cursor.Head {
+			if row.Slot != cursor.HeadSlot {
+				return Batch{}, Issue("INVALID_RESPONSE")
+			}
 			metHead = true
 			break
 		}
+		if row.Slot < cursor.HeadSlot {
+			// A lagging provider or missing head must not walk into already
+			// committed history. Discard this page and try the next provider.
+			if i == 0 && cursor.Before == "" {
+				return Batch{}, Issue("RPC_BEHIND")
+			}
+			return Batch{Cursor: cursor, Status: "HISTORY_GAP"}, nil
+		}
 		if i == 0 && next.Target == "" {
 			next.Target = row.Signature
+			next.TargetSlot = row.Slot
 		}
 		oldest = row.Signature
+		oldestSlot = row.Slot
 		payload, err := json.Marshal(struct {
 			Provider    string          `json:"provider"`
 			Chain       string          `json:"chain"`
@@ -164,13 +213,14 @@ func (s *Solana) page(ctx context.Context, endpoint string, cursor Cursor) (Batc
 	switch {
 	case cursor.Head == "" || metHead:
 		if next.Target != "" {
-			result.Cursor = Cursor{Head: next.Target}
+			result.Cursor = Cursor{Head: next.Target, HeadSlot: next.TargetSlot}
 		}
-	case len(rows) < signatureLimit:
+	case len(rows) < limit:
 		// History did not overlap the durable head. Retry the same boundary; never skip the gap.
 		result.Status = "HISTORY_GAP"
 	case oldest != "" && oldest != cursor.Before:
 		next.Before = oldest
+		next.BeforeSlot = oldestSlot
 		result.Cursor = next
 		result.Status = "BACKFILL"
 	default:
@@ -180,6 +230,26 @@ func (s *Solana) page(ctx context.Context, endpoint string, cursor Cursor) (Batc
 }
 
 func (s *Solana) Read(ctx context.Context, cursor Cursor) (Batch, error) {
+	// Legacy slots are hydrated from the immutable journal by the store. An
+	// unknown boundary must never be treated as a brand-new feed.
+	if (cursor.Head != "" && cursor.HeadSlot == 0) ||
+		(cursor.Target != "" && cursor.TargetSlot == 0) ||
+		(cursor.Before != "" && cursor.BeforeSlot == 0) {
+		return Batch{Cursor: cursor}, Issue("CURSOR_BOUNDARY_UNKNOWN")
+	}
+	if (cursor.Head == "" && (cursor.Before != "" || cursor.Target != "" || cursor.HeadSlot != 0)) ||
+		((cursor.Before == "") != (cursor.Target == "")) {
+		return Batch{Cursor: cursor}, Issue("INVALID_CURSOR")
+	}
+	if cursor.Before != "" && (cursor.TargetSlot < cursor.HeadSlot || cursor.BeforeSlot < cursor.HeadSlot) {
+		// Repair only the impossible pagination fragment, preserving the exact
+		// committed head. A fresh traversal must still meet that head before it
+		// can advance. Previously stored history is never deleted or rewritten.
+		cursor = Cursor{Head: cursor.Head, HeadSlot: cursor.HeadSlot}
+	}
+	if cursor.Before != "" && cursor.BeforeSlot > cursor.TargetSlot {
+		return Batch{Cursor: cursor}, Issue("INVALID_CURSOR")
+	}
 	var err error
 	var batch Batch
 	for _, endpoint := range s.endpoints {

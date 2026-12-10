@@ -41,12 +41,20 @@ func TestSolanaBackfillAcrossReconnect(t *testing.T) {
 				t.Fatalf("unexpected method %s", call.Method)
 			}
 			var opts struct {
-				Before     string
-				Commitment string
-				Limit      int
+				Before         string
+				Commitment     string
+				Limit          int
+				MinContextSlot uint64
 			}
-			if json.Unmarshal(call.Params[1], &opts) != nil || opts.Commitment != "finalized" || opts.Limit != signatureLimit {
+			if json.Unmarshal(call.Params[1], &opts) != nil || opts.Commitment != "finalized" || opts.MinContextSlot == 0 {
 				t.Fatal("unbounded or unfinalized request")
+			}
+			limit := signatureLimit
+			if opts.Before != "" {
+				limit = backfillSignatureLimit
+			}
+			if opts.Limit != limit {
+				t.Fatal("incorrect page bound")
 			}
 			switch opts.Before {
 			case "":
@@ -63,21 +71,21 @@ func TestSolanaBackfillAcrossReconnect(t *testing.T) {
 	})}
 	ctx := context.Background()
 	r, _ := NewSolana(client, "")
-	first, err := r.Read(ctx, Cursor{Head: "sig66"})
+	first, err := r.Read(ctx, Cursor{Head: "sig66", HeadSlot: 66})
 	if err != nil || first.Status != "BACKFILL" || first.Cursor.Before != "sig73" || first.Cursor.Target != "sig200" || first.Cursor.Head != "sig66" || len(first.Events) != 128 {
 		t.Fatalf("first page: %+v %v", first.Cursor, err)
 	}
 	// New reader simulates a fresh connection/process with a saved checkpoint.
 	r, _ = NewSolana(client, "")
 	end, err := r.Read(ctx, first.Cursor)
-	if err != nil || end.Cursor != (Cursor{Head: "sig200"}) || len(end.Events) != 6 || end.Events[0].Key != "sig67" {
+	if err != nil || end.Cursor != (Cursor{Head: "sig200", HeadSlot: 200}) || len(end.Events) != 6 || end.Events[0].Key != "sig67" {
 		t.Fatalf("backfill end: %+v %v", end.Cursor, err)
 	}
 	empty, err := r.Read(ctx, end.Cursor)
 	if err != nil || len(empty.Events) != 0 || empty.Cursor != end.Cursor {
 		t.Fatal("duplicate head advanced")
 	}
-	lost := Cursor{Head: "sig1", Before: "pruned", Target: "sig200"}
+	lost := Cursor{Head: "sig1", HeadSlot: 1, Before: "pruned", BeforeSlot: 31, Target: "sig200", TargetSlot: 200}
 	gap, err := r.Read(ctx, lost)
 	if err != nil || gap.Status != "HISTORY_GAP" || gap.Cursor != lost {
 		t.Fatal("pruned history silently skipped")
