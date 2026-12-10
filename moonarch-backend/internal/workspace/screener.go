@@ -13,26 +13,28 @@ import (
 )
 
 type ScreeningObservation struct {
-	MomentumScan   bool          `json:"momentumScan"`
-	PaperAction    string        `json:"paperAction"`
-	PaperReason    string        `json:"paperReason"`
-	LiveSignal     string        `json:"liveSignal"`
-	LiveReason     string        `json:"liveReason"`
-	SampleEligible bool          `json:"sampleEligible"`
-	Snapshot       int64         `json:"snapshot,string"`
-	Mint           string        `json:"mint"`
-	Pool           string        `json:"pool"`
-	Symbol         string        `json:"symbol"`
-	DEX            string        `json:"dex"`
-	AsOf           time.Time     `json:"asOf"`
-	Verdict        string        `json:"verdict"`
-	Gates          []shield.Gate `json:"gates"`
-	PairAt         *time.Time    `json:"pairAt"`
-	MarketCapUSD   *float64      `json:"marketCapUsd"`
-	Change5mPct    *float64      `json:"change5mPct"`
-	Change1hPct    *float64      `json:"change1hPct"`
-	Buys5m         *int64        `json:"buys5m"`
-	Sells5m        *int64        `json:"sells5m"`
+	MomentumScan    bool          `json:"momentumScan"`
+	QueueScan       bool          `json:"queueScan"`
+	PreflightReason string        `json:"preflightReason,omitempty"`
+	PaperAction     string        `json:"paperAction"`
+	PaperReason     string        `json:"paperReason"`
+	LiveSignal      string        `json:"liveSignal"`
+	LiveReason      string        `json:"liveReason"`
+	SampleEligible  bool          `json:"sampleEligible"`
+	Snapshot        int64         `json:"snapshot,string"`
+	Mint            string        `json:"mint"`
+	Pool            string        `json:"pool"`
+	Symbol          string        `json:"symbol"`
+	DEX             string        `json:"dex"`
+	AsOf            time.Time     `json:"asOf"`
+	Verdict         string        `json:"verdict"`
+	Gates           []shield.Gate `json:"gates"`
+	PairAt          *time.Time    `json:"pairAt"`
+	MarketCapUSD    *float64      `json:"marketCapUsd"`
+	Change5mPct     *float64      `json:"change5mPct"`
+	Change1hPct     *float64      `json:"change1hPct"`
+	Buys5m          *int64        `json:"buys5m"`
+	Sells5m         *int64        `json:"sells5m"`
 }
 
 type DiscoveredPool struct {
@@ -62,6 +64,8 @@ type ScreeningActivity struct {
 	Through          int64            `json:"through,string"`
 	Screens15m       int              `json:"screens15m"`
 	Pools15m         int              `json:"pools15m"`
+	Preflight15m     int              `json:"preflight15m"`
+	QueueChecks15m   int              `json:"queueChecks15m"`
 	Counts           struct {
 		Discovered int `json:"discovered"`
 		SmallCap   int `json:"smallCap"`
@@ -84,7 +88,9 @@ func (s Store) ScreeningActivity(ctx context.Context) (ScreeningActivity, error)
 	}
 	defer tx.Rollback()
 	err = tx.QueryRowContext(ctx, `WITH volume AS (
-  SELECT count(*) AS screens,count(DISTINCT discovery) AS pools FROM token_security_snapshots
+  SELECT count(*) AS screens,count(DISTINCT discovery) AS pools,
+         count(*) FILTER(WHERE preflight_reason<>'') AS preflight,
+         count(*) FILTER(WHERE queue_scan) AS queue_checks FROM token_security_snapshots
   WHERE observed_at BETWEEN now()-interval '15 minutes' AND now()
 ), counts AS (
   SELECT count(*),
@@ -99,7 +105,7 @@ func (s Store) ScreeningActivity(ctx context.Context) (ScreeningActivity, error)
 )
 SELECT now(),coalesce((SELECT max(id) FROM token_security_snapshots),0),volume.*,counts.*
 FROM volume CROSS JOIN counts`).Scan(&result.AsOf, &result.Through, &result.Screens15m, &result.Pools15m,
-		&result.Counts.Discovered, &result.Counts.SmallCap, &result.Counts.MidCap, &result.Counts.Scanning, &result.Counts.Candidates, &result.Counts.Rejected)
+		&result.Preflight15m, &result.QueueChecks15m, &result.Counts.Discovered, &result.Counts.SmallCap, &result.Counts.MidCap, &result.Counts.Scanning, &result.Counts.Candidates, &result.Counts.Rejected)
 	if err != nil {
 		return result, err
 	}
@@ -139,7 +145,8 @@ FROM volume CROSS JOIN counts`).Scan(&result.AsOf, &result.Through, &result.Scre
   ) u GROUP BY id
 )
 SELECT s.id,s.report,s.evidence->'pair',s.evidence->'pairAt',
-       coalesce(s.evidence#>>'{issues,dex}',''),s.sample_eligible,c.recent,c.fresh,s.momentum_scan,
+       coalesce(s.evidence#>>'{issues,dex}',''),s.sample_eligible,c.recent,c.fresh,s.momentum_scan,s.queue_scan,
+       s.preflight_reason,
  coalesce(d.action,model.prediction->>'action',''),coalesce(d.reason,CASE
    WHEN model.prediction->>'action'='BUY' THEN CASE
      WHEN EXISTS (SELECT 1 FROM paper_positions pos WHERE pos.session_id=pe.session_id
@@ -169,7 +176,7 @@ ORDER BY s.id DESC`, paper.CandidatePolicy)
 		var report, pair, pairAt []byte
 		var issue string
 		var recent, fresh bool
-		if err = rows.Scan(&id, &report, &pair, &pairAt, &issue, &row.SampleEligible, &recent, &fresh, &row.MomentumScan, &row.PaperAction, &row.PaperReason, &row.LiveSignal, &row.LiveReason); err != nil {
+		if err = rows.Scan(&id, &report, &pair, &pairAt, &issue, &row.SampleEligible, &recent, &fresh, &row.MomentumScan, &row.QueueScan, &row.PreflightReason, &row.PaperAction, &row.PaperReason, &row.LiveSignal, &row.LiveReason); err != nil {
 			return result, err
 		}
 		if err = json.Unmarshal(report, &row); err != nil {
@@ -235,7 +242,7 @@ func (r *ScreeningObservation) readMarket(raw, rawPairAt []byte, issue string) e
 }
 
 func (r ScreeningObservation) watchable(now time.Time) bool {
-	return r.PairAt != nil && paper.Fresh(*r.PairAt, now, 5*time.Minute) &&
+	return r.PreflightReason == "" && r.PairAt != nil && paper.Fresh(*r.PairAt, now, 5*time.Minute) &&
 		r.MarketCapUSD != nil && *r.MarketCapUSD >= 100_000 && *r.MarketCapUSD <= 50_000_000 &&
 		r.Change5mPct != nil && *r.Change5mPct > 0 && r.Buys5m != nil && r.Sells5m != nil &&
 		*r.Sells5m >= 0 && *r.Buys5m > *r.Sells5m

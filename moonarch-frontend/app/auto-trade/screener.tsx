@@ -11,6 +11,8 @@ import { Skeleton } from "../ui/skeleton";
 type Scan = {
   sampleEligible: boolean;
   momentumScan?: boolean;
+  queueScan?: boolean;
+  preflightReason?: string;
   paperAction?: string;
   paperReason?: string;
   liveSignal?: string;
@@ -36,6 +38,8 @@ type Scanner = {
   discoveries: { sequence: string; pool: string; symbol: string; dex: string; at: string }[];
   screens15m: number;
   pools15m: number;
+  preflight15m?: number;
+  queueChecks15m?: number;
   counts: { discovered: number; smallCap: number; midCap: number; scanning: number; candidates: number; rejected: number };
   recent: Scan[];
   watchlist: Scan[];
@@ -49,6 +53,7 @@ const gateName = (code: string) => code.toLowerCase().replaceAll("_", " ");
 const evidence = (row: Scan) => "/api/tokens?" + new URLSearchParams({ mint: row.mint, snapshot: row.snapshot });
 
 function paperOutcome(scan: Scan) {
+  if (scan.preflightReason) return "Skipped before full screening · " + gateName(scan.preflightReason);
   switch (scan.paperReason) {
     case "SLOT_OCCUPIED_AT_SIGNAL": return "Slot occupied at BUY signal";
     case "NO_ENTRY_RECORDED": return "BUY signal expired without a recorded entry";
@@ -71,12 +76,12 @@ const ScreenRow = memo(function ScreenRow({ scan }: { scan: Scan }) {
   const first = blocks.find((gate) => gate.status === "RISK") ?? blocks[0];
   const [expanded, setExpanded] = useState(false);
   const name = tokenName(scan);
-  const reason = first ? gateName(first.code) : scan.verdict === "PASS" ? "Required checks passed" : "See screening evidence";
+  const reason = scan.preflightReason ? gateName(scan.preflightReason) : first ? gateName(first.code) : scan.verdict === "PASS" ? "Required checks passed" : "See screening evidence";
   const observed = time.format(new Date(scan.asOf));
   return (
     <>
       <tr>
-        <td><strong className="feed-symbol" title={name}>{name}</strong><CopyContract mint={scan.mint} symbol={name} />{scan.momentumScan && <small className="feed-meta">Momentum scan</small>}</td>
+        <td><strong className="feed-symbol" title={name}>{name}</strong><CopyContract mint={scan.mint} symbol={name} />{(scan.momentumScan || scan.queueScan) && <small className="feed-meta">{scan.queueScan ? "Queue scan" : "Momentum scan"}</small>}</td>
         <td>
           <button type="button" className="gate-detail" aria-expanded={expanded}
             aria-label={`Inspect screen #${scan.snapshot} for ${name}`} title={reason} onClick={() => setExpanded(!expanded)}>
@@ -196,12 +201,13 @@ export const Screener = memo(function Screener({ pushed, streaming }: { pushed: 
             ["Small-cap", data?.counts.smallCap, "$100k to under $1M at discovery"],
             ["Mid-cap", data?.counts.midCap, "$1M to $50M at discovery"],
             ["Queued", data?.counts.scanning, "Awaiting screening"],
-            ["Screens · 15m", data?.screens15m, "Screens in the last 15 minutes"],
+            ["Checks · 15m", data?.screens15m, "Full screens and early skips in the last 15 minutes"],
             ["Pools · 15m", data?.pools15m, "Distinct pools screened in the last 15 minutes"],
           ] as const).map(([label, value, title]) => <div key={label} title={title}>
             <dt>{label}</dt><dd>{value == null ? "—" : count.format(value)}</dd>
           </div>)}
         </dl>
+        {data && <Note>{count.format(data.screens15m - (data.preflight15m ?? 0))} full screens · {count.format(data.preflight15m ?? 0)} early skips · {count.format(data.queueChecks15m ?? 0)} queue checks in 15m</Note>}
         <div className="feed-scroll" role="region" aria-label="Recent screens" tabIndex={0}>
           {!!data?.discoveries?.length && <DiscoveryList pools={data.discoveries} />}
           {rows.length ? (

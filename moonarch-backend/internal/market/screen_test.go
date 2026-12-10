@@ -75,6 +75,7 @@ func TestScreenRPCFailoverAfterDeniedPrimary(t *testing.T) {
 	const primary = "https://primary.example/tenant"
 	const mainnetSlot = 12345
 	candidate := shield.Candidate{}
+	candidate.Pair.DexID = "pumpswap"
 	candidate.Pair.PairAddress = Pool
 	candidate.Pair.BaseToken.Address = sol
 	for _, tc := range []struct {
@@ -136,44 +137,91 @@ func TestScreenRPCFailoverAfterDeniedPrimary(t *testing.T) {
 	}
 }
 
-func TestCaptureOverlapsSlowDEXAndKeepsQuotesLast(t *testing.T) {
+func TestCaptureOverlapsFlowAndChainAfterDEXAndKeepsQuotesLast(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	flow := make(chan struct{})
-	dexDone := make(chan struct{})
-	dexClient := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
-		if req.URL.Host != "api.dexscreener.com" {
-			return nil, errors.New("unexpected provider on DEX client")
-		}
-		select {
-		case <-flow:
-		case <-req.Context().Done():
-			return nil, req.Context().Err()
-		}
-		close(dexDone)
-		return providerResponse(map[string]any{"pairs": []any{map[string]string{"pairAddress": Pool}}}), nil
-	})}
+	flow, chain := make(chan struct{}), make(chan struct{})
+	pair := shield.Pair{ChainID: "solana", DexID: "pumpswap", PairAddress: Pool, BaseToken: shield.Token{Address: sol}}
 	var quoted bool
 	client := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Host {
+		case "api.dexscreener.com":
+			return providerResponse(map[string]any{"pairs": []shield.Pair{pair}}), nil
+		case "solana-rpc.publicnode.com":
+			close(chain)
+			select {
+			case <-flow:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+			return providerResponse(map[string]any{"jsonrpc": "2.0", "id": 1, "result": map[string]any{"context": map[string]int{"slot": 1}, "value": []any{nil, nil}}}), nil
+		}
 		switch req.URL.Path {
 		case "/tokens/v2/search":
 			close(flow)
+			select {
+			case <-chain:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		case "/swap/v2/order":
 			select {
-			case <-dexDone:
-				quoted = true
+			case <-flow:
 			default:
-				t.Error("quote preceded DEX observation")
+				t.Error("quote preceded flow")
 			}
+			select {
+			case <-chain:
+			default:
+				t.Error("quote preceded chain")
+			}
+			quoted = true
 		}
 		res := providerResponse(nil)
 		res.StatusCode = http.StatusServiceUnavailable
 		return res, nil
 	})}
-	reader := Screener{Solana: &Solana{}, Jupiter: Jupiter{Client: client, DEXClient: dexClient}}
-	candidate := shield.Candidate{Pair: shield.Pair{PairAddress: Pool, BaseToken: shield.Token{Address: sol}}}
-	e := reader.Capture(ctx, candidate)
-	if e.Issues["dex"] != "" || e.PairAt.IsZero() || e.Pair.PairAddress != Pool || !quoted {
-		t.Fatalf("pair=%s time=%v quoted=%v issues=%v", e.Pair.PairAddress, e.PairAt, quoted, e.Issues)
+	rpc := &Solana{client: client, endpoints: []string{publicRPC}, verified: map[string]bool{publicRPC: true}}
+	e := (Screener{Solana: rpc, Jupiter: Jupiter{Client: client}}).Capture(ctx, shield.Candidate{Pair: pair})
+	if ctx.Err() != nil || e.Issues["dex"] != "" || e.Chain.Slot != 1 || !quoted {
+		t.Fatalf("capture did not overlap independent reads: %+v, %v", e.Issues, ctx.Err())
+	}
+}
+
+func TestCapturePreflightAvoidsUnusableProviderRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name, dex string
+		liquidity float64
+		found     bool
+		reason    string
+		calls     int
+	}{
+		{"unsupported", "raydium", 100000, true, "UNSUPPORTED_DEX", 0},
+		{"shallow", "pumpswap", 1, true, "LOW_LIQUIDITY", 1},
+		{"missing", "pumpswap", 100000, false, "PAIR_NOT_FOUND", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pair := shield.Pair{ChainID: "solana", DexID: tc.dex, PairAddress: Pool, BaseToken: shield.Token{Address: sol}, QuoteToken: shield.Token{Address: shield.USDC}}
+			pair.Liquidity.USD = &tc.liquidity
+			calls := 0
+			client := &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
+				calls++
+				if req.URL.Host != "api.dexscreener.com" {
+					t.Errorf("unusable pool consumed provider %s", req.URL.Host)
+					return nil, errors.New("unexpected request")
+				}
+				pairs := []shield.Pair{}
+				if tc.found {
+					pairs = append(pairs, pair)
+				}
+				return providerResponse(map[string]any{"pairs": pairs}), nil
+			})}
+			c := shield.Candidate{Sequence: 1, ObservedAt: time.Now().Add(-time.Minute), Pair: pair}
+			e := (Screener{Jupiter: Jupiter{Client: client}}).Capture(context.Background(), c)
+			report := shield.Evaluate(c, e)
+			if calls != tc.calls || e.Issues["preflight"] != tc.reason || report.Verdict != "BLOCK" || !shield.VerifyReport(report, c, e) {
+				t.Fatalf("calls=%d reason=%s report=%+v", calls, e.Issues["preflight"], report)
+			}
+		})
 	}
 }

@@ -88,7 +88,7 @@ func (s Store) screenNext(ctx context.Context, reader SecurityReader, lane scanL
 		if lane == freshScan {
 			row = tx.QueryRowContext(ctx, firstScreenPool+freshScreenOrder)
 		} else {
-			row = tx.QueryRowContext(ctx, firstScreenPool+backlogScreenOrder)
+			row = tx.QueryRowContext(ctx, firstScreenPool+supportedBacklogOrder)
 		}
 	case momentumScan:
 		row = tx.QueryRowContext(ctx, momentumPool, paper.CandidatePolicy)
@@ -167,6 +167,9 @@ func (s Store) screenNext(ctx context.Context, reader SecurityReader, lane scanL
 	}
 	err = row.Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
 	if lane == freshScan && errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, firstScreenPool+supportedBacklogOrder).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
+	}
+	if (lane == freshScan || lane == backlogScan) && errors.Is(err, sql.ErrNoRows) {
 		err = tx.QueryRowContext(ctx, firstScreenPool+backlogScreenOrder).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -259,8 +262,8 @@ func persistScreen(ctx context.Context, tx *sql.Tx, c shield.Candidate, e shield
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(64721,2)"); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible,momentum_scan,queue_scan,momentum_offset)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $9 OR $10 THEN (`+supplementalOffset+`+1)%8 END) ON CONFLICT(discovery,rule_version,previous_id) DO NOTHING`, c.Sequence, prev, report.Mint, shield.Version, e.DecisionAt, evidence, raw, paper.SampleProbe(report, e), lane == momentumScan, lane == freshScan || lane == backlogScan)
+	_, err = tx.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible,momentum_scan,queue_scan,momentum_offset,preflight_reason)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $9 OR $10 THEN (`+supplementalOffset+`+1)%8 END,$11) ON CONFLICT(discovery,rule_version,previous_id) DO NOTHING`, c.Sequence, prev, report.Mint, shield.Version, e.DecisionAt, evidence, raw, paper.SampleProbe(report, e), lane == momentumScan, lane == freshScan || lane == backlogScan, e.Issues["preflight"])
 	if err != nil {
 		return err
 	}

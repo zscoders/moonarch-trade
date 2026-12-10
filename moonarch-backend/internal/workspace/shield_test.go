@@ -599,3 +599,40 @@ func TestFreshQueueDrainsBacklogAndPausesAfterRateLimit(t *testing.T) {
 		t.Fatal("unexpected captures", names)
 	}
 }
+
+func TestQueuePrioritizesRecentSupportedPoolsAndReportsPreflight(t *testing.T) {
+	ctx, open := testSchema(t)
+	s := Store{DB: open()}
+	defer s.DB.Close()
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO market_events(source,event_key,kind,observed_at,payload)
+ SELECT 'discovery',name,'pool.discovered',now()-age,jsonb_build_object('dexId',dex,'baseToken',jsonb_build_object('address',name,'symbol',name))
+ FROM (VALUES ('unsupported','raydium',interval '3 days'),('supported-old','pumpswap',interval '2 days'),('supported-new','orca',interval '10 minutes')) q(name,dex,age) ORDER BY age DESC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := []string{}
+	reader := captureFunc(func(c shield.Candidate) shield.Evidence {
+		names = append(names, c.Pair.BaseToken.Symbol)
+		return shield.Evidence{DecisionAt: time.Now().UTC(), Issues: map[string]string{"preflight": "LOW_LIQUIDITY"}}
+	})
+	for _, lane := range []scanLane{backlogScan, freshScan, backlogScan} {
+		if worked, err := s.screenNext(ctx, reader, lane); err != nil || !worked {
+			t.Fatalf("lane=%d worked=%v err=%v", lane, worked, err)
+		}
+	}
+	if !reflect.DeepEqual(names, []string{"supported-new", "supported-old", "unsupported"}) {
+		t.Fatal(names)
+	}
+	activity, err := s.ScreeningActivity(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if activity.Screens15m != 3 || activity.Preflight15m != 3 || activity.QueueChecks15m != 3 {
+		t.Fatalf("missing queue telemetry: %+v", activity)
+	}
+	for _, r := range activity.Recent {
+		if !r.QueueScan || r.PreflightReason != "LOW_LIQUIDITY" {
+			t.Fatalf("missing preflight reason: %+v", r)
+		}
+	}
+}

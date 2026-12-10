@@ -38,30 +38,39 @@ func (s Screener) Capture(ctx context.Context, c shield.Candidate) shield.Eviden
 			e.Issues[k] = IssueCode(err)
 		}
 	}
-	// The DEX read depends only on the discovery. Fetch it while RPC and flow
-	// checks run, then take the linked quotes last to preserve their freshness.
-	var pair shield.Pair
-	var pairAt time.Time
-	var pairErr error
-	var pairRead sync.WaitGroup
-	pairRead.Go(func() { pair, pairAt, pairErr = s.pair(ctx, c) })
+	skip := func(reason string) shield.Evidence {
+		e.Issues["preflight"] = reason
+		e.DecisionAt = time.Now().UTC()
+		return e
+	}
+	if c.Pair.DexID != "pumpswap" && c.Pair.DexID != "orca" {
+		return skip("UNSUPPORTED_DEX")
+	}
+	// A cheap current DEX observation can reject a missing or shallow pool
+	// before it consumes holder, activity, flow and quote provider budgets.
+	pair, pairAt, pairErr := s.pair(ctx, c)
+	record("dex", pairErr)
+	if pairErr == nil {
+		e.Pair, e.PairAt = pair, pairAt
+		if pair.PairAddress != c.Pair.PairAddress || pair.BaseToken.Address != mint ||
+			pair.QuoteToken.Address != c.Pair.QuoteToken.Address || pair.DexID != c.Pair.DexID || pair.ChainID != "solana" {
+			return skip("PAIR_MISMATCH")
+		}
+		if pair.Liquidity.USD != nil && *pair.Liquidity.USD < shield.LiquidityFloor(shield.Version, pair.MarketCap) {
+			return skip("LOW_LIQUIDITY")
+		}
+	} else if IssueCode(pairErr) == "PAIR_NOT_FOUND" {
+		return skip("PAIR_NOT_FOUND")
+	}
+	// Flow and chain evidence are independent. Keep writes to e on this goroutine.
 	var stats []shield.TokenStats
+	var flowErr error
+	var flowRead sync.WaitGroup
 	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.jup.ag/tokens/v2/search?query="+url.QueryEscape(mint), nil)
 	if s.Jupiter.APIKey != "" {
 		req.Header.Set("x-api-key", s.Jupiter.APIKey)
 	}
-	err := fetch(s.Jupiter.Client, req, &stats)
-	if err == nil {
-		err = Issue("MINT_NOT_FOUND")
-		for _, t := range stats {
-			if t.ID == mint {
-				e.Stats = t
-				err = nil
-				break
-			}
-		}
-	}
-	record("flow", err)
+	flowRead.Go(func() { flowErr = fetch(s.Jupiter.Client, req, &stats) })
 	var chainErr error
 	for _, endpoint := range s.Solana.endpoints {
 		chainErr = s.chain(ctx, endpoint, c, &e)
@@ -70,11 +79,18 @@ func (s Screener) Capture(ctx context.Context, c shield.Candidate) shield.Eviden
 		}
 	}
 	record("chain", chainErr)
-	pairRead.Wait()
-	record("dex", pairErr)
-	if pairErr == nil {
-		e.Pair, e.PairAt = pair, pairAt
+	flowRead.Wait()
+	if flowErr == nil {
+		flowErr = Issue("MINT_NOT_FOUND")
+		for _, t := range stats {
+			if t.ID == mint {
+				e.Stats = t
+				flowErr = nil
+				break
+			}
+		}
 	}
+	record("flow", flowErr)
 	e.ReverseAtMinimum = true
 	quotes, attempts, err := s.Jupiter.roundTrip(ctx, mint, e.ReverseAtMinimum)
 	e.JupiterResponses = attempts
