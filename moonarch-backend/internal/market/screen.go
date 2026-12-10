@@ -394,7 +394,9 @@ func (s *Solana) lastTrace(ctx context.Context, ep, pool string) (*shield.Trace,
 			continue
 		}
 		var t shield.Trace
-		if err := s.rpc(ctx, ep, "getTransaction", []any{v.Signature, map[string]any{"encoding": "jsonParsed", "commitment": "finalized", "maxSupportedTransactionVersion": 0}}, &t); err != nil {
+		// jsonParsed preserves the account, instruction and balance fields used
+		// by AR-Shield for legacy, v0 and v1 transactions.
+		if err := s.rpc(ctx, ep, "getTransaction", []any{v.Signature, map[string]any{"encoding": "jsonParsed", "commitment": "finalized", "maxSupportedTransactionVersion": 1}}, &t); err != nil {
 			return nil, err
 		}
 		if t.Slot != v.Slot || len(t.Transaction.Signatures) == 0 || t.Transaction.Signatures[0] != v.Signature {
