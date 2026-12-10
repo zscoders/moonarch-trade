@@ -148,22 +148,22 @@ func EntryQuotes(b, s shield.Quote, mint string, now time.Time) (string, bool) {
 }
 
 func SizedEntryQuotes(b, s shield.Quote, mint string, cost int64, now time.Time) (string, bool) {
-	return entryQuotes(b, s, mint, cost, now, shield.MaxEntryImpactBps)
+	return entryQuotes(b, s, shield.USDC, mint, cost, Fee, now, shield.MaxEntryImpactBps)
 }
 
 func SimulationQuotes(b, s shield.Quote, mint string, cost int64, now time.Time) (string, bool) {
-	return entryQuotes(b, s, mint, cost, now, shield.SimulationImpactBps)
+	return entryQuotes(b, s, shield.USDC, mint, cost, Fee, now, shield.SimulationImpactBps)
 }
 
-func entryQuotes(b, s shield.Quote, mint string, cost int64, now time.Time, impactBps float64) (string, bool) {
-	if cost <= 0 || cost > math.MaxInt64-2*Fee {
+func entryQuotes(b, s shield.Quote, base, mint string, cost, fee int64, now time.Time, impactBps float64) (string, bool) {
+	if fee < 0 || fee > math.MaxInt64/2 || cost <= 0 || cost > math.MaxInt64-2*fee {
 		return "", false
 	}
-	qty, ok := Minimum(b, shield.USDC, mint, strconv.FormatInt(cost, 10), now)
+	qty, ok := Minimum(b, base, mint, strconv.FormatInt(cost, 10), now)
 	if !ok {
 		return "", false
 	}
-	cash, ok := Minimum(s, mint, shield.USDC, qty, now)
+	cash, ok := Minimum(s, mint, base, qty, now)
 	if !ok {
 		return "", false
 	}
@@ -175,11 +175,23 @@ func entryQuotes(b, s shield.Quote, mint string, cost int64, now time.Time, impa
 	}
 	// 150 bps of the actual order size, rounded down in atomic units.
 	maxCost := cost/200*3 + cost%200*3/200
-	return qty, err == nil && n >= cost+2*Fee-maxCost && b.Order.RequestID != s.Order.RequestID && !s.ReceivedAt.Before(b.ReceivedAt)
+	return qty, err == nil && n >= cost+2*fee-maxCost && b.Order.RequestID != s.Order.RequestID && !s.ReceivedAt.Before(b.ReceivedAt)
 }
 
 // SamplePolicy measures executable outcomes separately from model-directed buys.
 const SamplePolicy = "AR-Sample/1"
+
+// SOL execution quotes and network fees both use lamports. The public dollar-sized
+// security screen is independent of the user's wallet balance and execution pair.
+func SOLEntryQuotes(b, s shield.Quote, mint string, cost, fee int64, now time.Time, momentum bool, fiveMinuteChange float64) (string, bool) {
+	qty, ok := entryQuotes(b, s, shield.WrappedSOL, mint, cost, fee, now, shield.MaxEntryImpactBps)
+	if !ok || !momentum {
+		return qty, ok
+	}
+	proceeds, _ := strconv.ParseInt(s.Order.OtherAmountThreshold, 10, 64)
+	frictionBps := (math.Max(0, float64(cost-proceeds)) + 2*float64(fee)) * 10_000 / float64(cost)
+	return qty, 100*fiveMinuteChange > frictionBps
+}
 
 // EarlyPool measures age when DEX observed the pair, including on a fill retry.
 func EarlyPool(e shield.Evidence) bool {

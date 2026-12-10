@@ -41,13 +41,18 @@ func (s Store) phantomEntry(ctx context.Context, wallet string, plan WalletTrade
 }
 
 func (s Store) phantomEntryAfter(ctx context.Context, wallet string, plan WalletTradePlan, q Quoter, after int64, classicOnly bool) (walletSignal, error) {
+	return s.walletEntryAfter(ctx, wallet, plan, q, after, classicOnly, shield.USDC, paper.Notional, paper.Fee)
+}
+
+func (s Store) walletEntryAfter(ctx context.Context, wallet string, plan WalletTradePlan, q Quoter, after int64, classicOnly bool, base string, size, fee int64) (walletSignal, error) {
 	var sig walletSignal
 	rows, err := s.DB.QueryContext(ctx, `SELECT p.id,p.mint,pred.prediction->>'action',pred.prediction->>'reason' FROM token_security_snapshots p
  LEFT JOIN paper_screen_model r ON $2=$3 AND r.screen_id=p.id LEFT JOIN research_predictions pred ON pred.run_id=r.run_id AND pred.screen_id=p.id AND pred.prediction->>'mint'=p.mint
  WHERE p.id>$5 AND (NOT $6 OR p.evidence#>>ARRAY['chain','values',p.mint,'owner']=$7) AND p.rule_version=$1 AND p.report->>'verdict'='PASS' AND p.observed_at BETWEEN now()-interval '90 seconds' AND now()
+ AND (NOT $8 OR (p.evidence#>>'{pair,quoteToken,address}'=$9 AND p.report->>'dex' IN ('pumpswap','orca')))
  AND ($2<>$3 OR pred.prediction->>'action'='BUY') AND NOT EXISTS(SELECT 1 FROM token_security_snapshots n WHERE n.discovery=p.discovery AND n.id>p.id)
  AND NOT EXISTS(SELECT 1 FROM phantom_swaps f WHERE f.wallet=$4 AND f.screen_id=p.id AND f.side='BUY')
- ORDER BY p.id DESC LIMIT 16`, shield.Version, plan.Strategy, paper.CandidatePolicy, wallet, after, classicOnly, shield.SPL)
+ ORDER BY p.id DESC LIMIT 16`, shield.Version, plan.Strategy, paper.CandidatePolicy, wallet, after, classicOnly, shield.SPL, base == shield.WrappedSOL, shield.WrappedSOL)
 	if err != nil {
 		return sig, err
 	}
@@ -70,7 +75,7 @@ func (s Store) phantomEntryAfter(ctx context.Context, wallet string, plan Wallet
 		return sig, err
 	}
 	for _, c := range candidates {
-		entry, err := s.phantomCandidate(ctx, wallet, plan, q, c.id, c.mint, c.pred, c.reason)
+		entry, err := s.phantomCandidate(ctx, wallet, plan, q, c.id, c.mint, c.pred, c.reason, base, size, fee)
 		if err != nil || entry.side != "" {
 			return entry, err
 		}
@@ -78,7 +83,7 @@ func (s Store) phantomEntryAfter(ctx context.Context, wallet string, plan Wallet
 	return sig, nil
 }
 
-func (s Store) phantomCandidate(ctx context.Context, wallet string, plan WalletTradePlan, q Quoter, id int64, mint string, pred, reason sql.NullString) (walletSignal, error) {
+func (s Store) phantomCandidate(ctx context.Context, wallet string, plan WalletTradePlan, q Quoter, id int64, mint string, pred, reason sql.NullString, base string, size, fee int64) (walletSignal, error) {
 	var sig walletSignal
 	d, err := s.Token(ctx, mint, id)
 	if err != nil {
@@ -98,21 +103,24 @@ func (s Store) phantomCandidate(ctx context.Context, wallet string, plan WalletT
 	if decision.Reason != "QUALIFIED" || signal == "" {
 		return sig, nil
 	}
-	amount := strconv.FormatInt(paper.Notional, 10)
-	buy, err := q.PaperQuote(ctx, shield.USDC, mint, amount)
+	amount := strconv.FormatInt(size, 10)
+	buy, err := q.PaperQuote(ctx, base, mint, amount)
 	if err != nil {
 		return sig, err
 	}
-	floor, ok := paper.Minimum(buy, shield.USDC, mint, amount, time.Now())
+	floor, ok := paper.Minimum(buy, base, mint, amount, time.Now())
 	if !ok {
 		return sig, nil
 	}
-	sell, err := q.PaperQuote(ctx, mint, shield.USDC, floor)
+	sell, err := q.PaperQuote(ctx, mint, base, floor)
 	if err != nil {
 		return sig, err
 	}
-	if momentum || (sample && paper.EarlyPool(d.Evidence)) {
-		_, ok = paper.MomentumEntryQuotes(buy, sell, mint, paper.Notional, time.Now(), d.Evidence.Pair.PriceChange["m5"])
+	momentum = momentum || (sample && paper.EarlyPool(d.Evidence))
+	if base == shield.WrappedSOL {
+		_, ok = paper.SOLEntryQuotes(buy, sell, mint, size, fee, time.Now(), momentum, d.Evidence.Pair.PriceChange["m5"])
+	} else if momentum {
+		_, ok = paper.MomentumEntryQuotes(buy, sell, mint, size, time.Now(), d.Evidence.Pair.PriceChange["m5"])
 	} else {
 		_, ok = paper.EntryQuotes(buy, sell, mint, time.Now())
 	}
@@ -123,7 +131,7 @@ func (s Store) phantomCandidate(ctx context.Context, wallet string, plan WalletT
 	if err != nil {
 		return sig, err
 	}
-	return walletSignal{terms: execution.SwapTerms{Wallet: wallet, Input: shield.USDC, Output: mint, Pool: d.Report.Pool, Amount: paper.Notional, Floor: n}, id: id, mint: mint, side: "BUY", signal: signal, reason: "QUALIFIED", strategy: plan.Strategy, deadline: d.Evidence.DecisionAt.Add(90 * time.Second)}, nil
+	return walletSignal{terms: execution.SwapTerms{Wallet: wallet, Input: base, Output: mint, Pool: d.Report.Pool, Amount: size, Floor: n}, id: id, mint: mint, side: "BUY", signal: signal, reason: "QUALIFIED", strategy: plan.Strategy, deadline: d.Evidence.DecisionAt.Add(90 * time.Second)}, nil
 }
 
 func (s Store) phantomSignal(ctx context.Context, subject, wallet string, plan WalletTradePlan, q Quoter) (walletSignal, error) {

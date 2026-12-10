@@ -21,6 +21,13 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "sol-signal" {
+		if err := solSignal(); err != nil {
+			slog.Error("SOL signal unavailable", "error", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) >= 2 && os.Args[1] == "check-phantom-keeper" {
 		if len(os.Args) != 4 || os.Getenv("MOONARCH_VAULT_ENABLED") != "true" || os.Getenv("JUPITER_API_KEY") == "" {
 			slog.Error("Keeper check requires the program and keeper addresses, an enabled keeper, and JUPITER_API_KEY")

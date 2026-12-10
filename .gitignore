@@ -16,6 +16,7 @@ node_modules/
 *.dump
 /keeper/
 /moonarch-backend/programs/vault/*-keypair.json
+hypervm-vps.txt
 
 /moonarch-backend/signer-private/
 /swap-signer/
