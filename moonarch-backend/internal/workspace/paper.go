@@ -21,6 +21,7 @@ type engineRow struct {
 	ID, State, Fault, Strategy string
 	Version                    int64
 	Heartbeat                  sql.NullTime
+	Recovered                  sql.NullTime
 }
 
 type Simulator struct {
@@ -35,7 +36,7 @@ func (s Simulator) paperWrite(ctx context.Context, fn func(*sql.Tx, engineRow) e
 	}
 	defer tx.Rollback()
 	var e engineRow
-	if err = tx.QueryRowContext(ctx, "SELECT session_id,state,version,exit_heartbeat,fault,strategy FROM paper_engine WHERE session_id=$1 FOR UPDATE", s.SessionID).Scan(&e.ID, &e.State, &e.Version, &e.Heartbeat, &e.Fault, &e.Strategy); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT session_id,state,version,exit_heartbeat,fault,strategy,recovered_at FROM paper_engine WHERE session_id=$1 FOR UPDATE", s.SessionID).Scan(&e.ID, &e.State, &e.Version, &e.Heartbeat, &e.Fault, &e.Strategy, &e.Recovered); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrSession
 		}
@@ -110,7 +111,10 @@ func (s Simulator) AuditPaper(ctx context.Context, start bool) error {
 		fault := ""
 		if broken {
 			fault = "LEDGER_MISMATCH"
-		} else if !start && (!e.Heartbeat.Valid || time.Since(e.Heartbeat.Time) > 12*time.Second) {
+		} else if !start && (!e.Heartbeat.Valid || time.Since(e.Heartbeat.Time) > 12*time.Second) &&
+			(!e.Recovered.Valid || time.Since(e.Recovered.Time) > 12*time.Second) {
+			// Give the exit worker its normal heartbeat window after startup.
+			// Entry and resume gates still require an actual fresh heartbeat.
 			fault = "EXIT_WORKER_OVERDUE"
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE paper_engine SET fault=$1,last_audit=clock_timestamp(),

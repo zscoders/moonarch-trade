@@ -329,6 +329,13 @@ func TestMarketChartKeepsRecentObservations(t *testing.T) {
 	db := open()
 	defer db.Close()
 	s := Store{db}
+	provider, err := migrationProvider(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 39); err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now().UTC().Truncate(5 * time.Minute)
 	old := now.Add(-2 * time.Hour)
 	recent := now.Add(-10 * time.Minute)
@@ -356,6 +363,10 @@ func TestMarketChartKeepsRecentObservations(t *testing.T) {
 	VALUES ($1,true,jsonb_build_object('priceUsd','6','observedAt',$1::timestamptz))`, recent.Add(time.Second)); err != nil {
 		t.Fatal(err)
 	}
+	// Upgrading must backfill the same prices, including duplicate-time ordering.
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
 	feed, err := s.Feed(ctx)
 	if err != nil || len(feed.History) != 3 || feed.History[0].Price != "3" || feed.History[1].Price != "4" || feed.History[2].Price != "6" {
 		t.Fatalf("unexpected chart history %+v: %v", feed.History, err)
@@ -363,6 +374,63 @@ func TestMarketChartKeepsRecentObservations(t *testing.T) {
 	update, err := s.LatestFeed(ctx)
 	if err != nil || update.Snapshot == nil || update.Snapshot.PriceUSD != "6" || len(update.History) != 0 {
 		t.Fatalf("unexpected stream snapshot %+v: %v", update, err)
+	}
+	// Older API images still write the journal. Their writes must keep the chart current.
+	for _, price := range []string{"8", "999"} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO market_events(source,event_key,kind,observed_at,event_time,payload)
+		VALUES ('dex','after-upgrade','pool.snapshot',$1,$1,jsonb_build_object('priceUsd',$2::text))
+		ON CONFLICT(source,event_key) DO NOTHING`, recent.Add(2*time.Second), price); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A busy or locked event journal must not block a chart read.
+	journal, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer journal.Rollback()
+	if _, err := journal.ExecContext(ctx, "LOCK TABLE market_events IN ACCESS EXCLUSIVE MODE"); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	feed, err = s.Feed(bounded)
+	if err != nil || len(feed.History) != 4 || feed.History[3].Price != "8" {
+		t.Fatalf("chart depends on journal or lost first-seen price: %+v, %v", feed.History, err)
+	}
+}
+
+func TestPaperWatchdogAllowsExitWorkerStartup(t *testing.T) {
+	ctx, open := testSchema(t)
+	db := open()
+	defer db.Close()
+	s := Store{db}
+	engine := paperSimulator(t, s)
+	if _, err := db.ExecContext(ctx, "UPDATE paper_engine SET state='RUNNING',exit_heartbeat=now()-interval '1 minute' WHERE session_id=$1", engine.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.AuditPaper(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.AuditPaper(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	session, err := s.Session(ctx, "PAPER")
+	if err != nil || session.Status != "RUNNING" || session.EntryAllowed {
+		t.Fatalf("startup must keep state but block entries until heartbeat: %+v, %v", session, err)
+	}
+	if _, err := db.ExecContext(ctx, "UPDATE paper_engine SET recovered_at=now()-interval '13 seconds' WHERE session_id=$1", engine.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if err := engine.AuditPaper(ctx, false); err != nil {
+		t.Fatal(err)
+	}
+	var state, fault string
+	if err := db.QueryRowContext(ctx, "SELECT state,fault FROM paper_engine WHERE session_id=$1", engine.SessionID).Scan(&state, &fault); err != nil {
+		t.Fatal(err)
+	}
+	if state != "PAUSED" || fault != "EXIT_WORKER_OVERDUE" {
+		t.Fatalf("missing heartbeat after startup window: %s, %s", state, fault)
 	}
 }
 
