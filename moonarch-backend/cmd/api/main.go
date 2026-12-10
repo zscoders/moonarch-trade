@@ -94,7 +94,14 @@ func run() error {
 	db.SetMaxOpenConns(8 + 2*queueWorkers)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	setup, cancel := context.WithTimeout(ctx, 30*time.Second)
+	// Schema upgrades during a release have their own maintenance window.
+	// A routine API restart still uses the shorter readiness deadline.
+	migrateOnly := len(os.Args) == 2 && os.Args[1] == "migrate"
+	setupTimeout := 30 * time.Second
+	if migrateOnly {
+		setupTimeout = 5 * time.Minute
+	}
+	setup, cancel := context.WithTimeout(ctx, setupTimeout)
 	if len(os.Args) == 2 && os.Args[1] == "schema-status" {
 		defer cancel()
 		pending, err := workspace.MigrationsPending(setup, db)
@@ -113,9 +120,16 @@ func run() error {
 	cancel()
 	if err != nil {
 		if timedOut {
-			return errors.New("database migration exceeded its 30s startup timeout; check PostgreSQL locks")
+			return fmt.Errorf("database migration exceeded %s; check PostgreSQL locks", setupTimeout)
+		}
+		var state interface{ SQLState() string }
+		if errors.As(err, &state) {
+			return fmt.Errorf("database migration failed with SQLSTATE %s", state.SQLState())
 		}
 		return errors.New("database initialization failed; check database availability and schema permissions")
+	}
+	if migrateOnly {
+		return nil
 	}
 	store := workspace.Store{DB: db}
 	key, err := controlKey()

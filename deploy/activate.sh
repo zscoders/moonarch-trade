@@ -83,8 +83,11 @@ PY
 }
 healthy() {
   # Initialize the API-owned control volume before the read-only web mount.
-  stack "$1" up -d --wait --wait-timeout 180 db api &&
-    stack "$1" up -d --wait --wait-timeout 180 &&
+  if ! stack "$1" up -d --wait --wait-timeout 180 db api; then
+    stack "$1" logs --no-color --tail=40 api | grep -F 'API stopped' >&2 || true
+    return 1
+  fi
+  stack "$1" up -d --wait --wait-timeout 180 &&
     curl -fsS --max-time 10 http://127.0.0.1:8180/readyz >/dev/null &&
     curl -fsS --max-time 10 http://127.0.0.1:3100/api/auth/session >/dev/null || return 1
   # A rollback can select a release that predates public ingress.
@@ -121,14 +124,17 @@ case "$schema" in
   current|pending) ;;
   *) echo "Unexpected API schema status" >&2; exit 1 ;;
 esac
-release_research_lock() {
+apply_pending_migrations() {
   [[ "$schema" == pending ]] || return 0
-  echo "Stopping research exports for pending database migrations"
-  stack "$target" stop research
+  echo "Draining database readers and applying pending migrations before starting the API"
+  stack "$target" stop research research-observer api &&
+    stack "$target" run --rm --no-deps -T api migrate
 }
-if ! release_research_lock || ! healthy "$target" || ! preserve_operator; then
+if ! apply_pending_migrations || ! healthy "$target" || ! preserve_operator; then
   # A pre-domain release has no ingress service to replace the failed one.
-  stack "$target" rm --stop --force ingress
+  if [[ ! -f "$previous/images.env" ]] || ! stack "$previous" config --services | grep -Fx ingress >/dev/null; then
+    stack "$target" rm --stop --force ingress
+  fi
   if [[ -f "$previous/images.env" ]]; then
     echo "Release failed. Reapplying previous images using the existing database." >&2
     healthy "$previous" || { echo "Rollback health check failed. Backup: $backup" >&2; exit 1; }
