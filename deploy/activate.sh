@@ -114,7 +114,19 @@ backup="$root/backups/$release.dump"
 stack "$target" exec -T db pg_dump -U moonarch -d moonarch -Fc > "$backup.partial"
 stack "$target" exec -T db pg_restore --list < "$backup.partial" >/dev/null
 mv "$backup.partial" "$backup"
-if ! healthy "$target" || ! preserve_operator; then
+# A research export holds a snapshot read lock for its entire transaction.
+# Check the target's embedded migrations before replacing any running service.
+schema=$(stack "$target" run --rm --no-deps -T api schema-status)
+case "$schema" in
+  current|pending) ;;
+  *) echo "Unexpected API schema status" >&2; exit 1 ;;
+esac
+release_research_lock() {
+  [[ "$schema" == pending ]] || return 0
+  echo "Stopping research exports for pending database migrations"
+  stack "$target" stop research
+}
+if ! release_research_lock || ! healthy "$target" || ! preserve_operator; then
   # A pre-domain release has no ingress service to replace the failed one.
   stack "$target" rm --stop --force ingress
   if [[ -f "$previous/images.env" ]]; then

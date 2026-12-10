@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -94,9 +95,26 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	setup, cancel := context.WithTimeout(ctx, 30*time.Second)
+	if len(os.Args) == 2 && os.Args[1] == "schema-status" {
+		defer cancel()
+		pending, err := workspace.MigrationsPending(setup, db)
+		if err != nil {
+			return errors.New("could not check pending database migrations")
+		}
+		if pending {
+			fmt.Println("pending")
+		} else {
+			fmt.Println("current")
+		}
+		return nil
+	}
 	err = workspace.Migrate(setup, db)
+	timedOut := errors.Is(setup.Err(), context.DeadlineExceeded)
 	cancel()
 	if err != nil {
+		if timedOut {
+			return errors.New("database migration exceeded its 30s startup timeout; check PostgreSQL locks")
+		}
 		return errors.New("database initialization failed; check database availability and schema permissions")
 	}
 	store := workspace.Store{DB: db}

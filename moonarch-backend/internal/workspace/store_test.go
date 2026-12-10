@@ -368,3 +368,46 @@ func paperSimulator(t *testing.T, s Store) Simulator {
 	}
 	return Simulator{s, id}
 }
+
+func TestSnapshotExportLockDuringScannerUpgrade(t *testing.T) {
+	ctx, open := testSchema(t)
+	db := open()
+	defer db.Close()
+	provider, err := migrationProvider(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 37); err != nil {
+		t.Fatal(err)
+	}
+	export, err := db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer export.Rollback()
+	if _, err := export.ExecContext(ctx, "SELECT id FROM token_security_snapshots LIMIT 1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// The deploy preflight must be able to see the pending upgrade even while
+	// an export has a snapshot open. Running the migration itself would block.
+	if pending, err := MigrationsPending(ctx, db); err != nil || !pending {
+		t.Fatalf("pending during export = %v, error = %v", pending, err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	err = Migrate(bounded, db)
+	expired := bounded.Err()
+	cancel()
+	if err == nil || expired != context.DeadlineExceeded {
+		t.Fatalf("expected migration to time out behind export lock: %v (context %v)", err, expired)
+	}
+	if err := export.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := MigrationsPending(ctx, db); err != nil || pending {
+		t.Fatalf("pending after upgrade = %v, error = %v", pending, err)
+	}
+}
