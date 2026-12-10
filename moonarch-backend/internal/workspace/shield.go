@@ -35,9 +35,9 @@ func decodeDiscovery(c *shield.Candidate, raw []byte) {
 // Work is selected from the Phase 1 archive. Competing readers may overlap;
 // the previous snapshot ID makes committing the same refresh idempotent.
 func (s Store) screenOne(ctx context.Context, reader SecurityReader) (bool, error) {
-	return s.screenNext(ctx, reader, false)
+	return s.screenNext(ctx, reader, rotationScan)
 }
-func (s Store) screenNext(ctx context.Context, reader SecurityReader, momentum bool) (bool, error) {
+func (s Store) screenNext(ctx context.Context, reader SecurityReader, lane scanLane) (bool, error) {
 	tx, err := s.DB.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
@@ -73,13 +73,26 @@ func (s Store) screenNext(ctx context.Context, reader SecurityReader, momentum b
 	// On the existing candidate turn, refresh recently eligible pools in age order.
 	// Retain one retry after a miss. All decisions still use the new capture.
 	var row *sql.Row
-	if momentum {
+	if lane != rotationScan {
 		var claimed bool
-		if err := tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(64721,37)").Scan(&claimed); err != nil || !claimed {
+		if err := tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(64721,$1)", int(lane)).Scan(&claimed); err != nil || !claimed {
 			return false, err
 		}
+	}
+	switch lane {
+	case freshScan, backlogScan:
+		var limited bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS("+recentScreenRateLimit+")").Scan(&limited); err != nil || limited {
+			return false, err
+		}
+		if lane == freshScan {
+			row = tx.QueryRowContext(ctx, firstScreenPool+freshScreenOrder)
+		} else {
+			row = tx.QueryRowContext(ctx, firstScreenPool+backlogScreenOrder)
+		}
+	case momentumScan:
 		row = tx.QueryRowContext(ctx, momentumPool, paper.CandidatePolicy)
-	} else {
+	case rotationScan:
 		row = tx.QueryRowContext(ctx, `WITH turn AS MATERIALIZED (`+rotationTurn+`),
  recent_paper_candidates AS MATERIALIZED (
  SELECT discovery,max(id) AS last_candidate FROM token_security_snapshots
@@ -153,6 +166,9 @@ func (s Store) screenNext(ctx context.Context, reader SecurityReader, momentum b
  p.observed_at NULLS FIRST,e.sequence LIMIT 1 FOR NO KEY UPDATE OF e SKIP LOCKED`, shield.Version, shield.LegacyVersion, shield.WhirlpoolVersion, shield.PositionLockVersion, shield.FeeOffsetVersion, shield.CapBandVersion, shield.MaxEntryImpactBps, stopProceeds, paper.CandidatePolicy, exitAdaptiveProfile, shield.FundedDepthVersion)
 	}
 	err = row.Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
+	if lane == freshScan && errors.Is(err, sql.ErrNoRows) {
+		err = tx.QueryRowContext(ctx, firstScreenPool+backlogScreenOrder).Scan(&c.Sequence, &c.ObservedAt, &raw, &prev, &oldTime, &oldSlot, &oldSupply)
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -166,8 +182,15 @@ func (s Store) screenNext(ctx context.Context, reader SecurityReader, momentum b
 			return false, err
 		}
 	}
+	if lane == freshScan || lane == backlogScan {
+		// The selection can overlap a commit between its snapshot and row lock.
+		var alreadyScreened bool
+		if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM token_security_snapshots WHERE discovery=$1)", c.Sequence).Scan(&alreadyScreened); err != nil || alreadyScreened {
+			return false, err
+		}
+	}
 	if c.Invalid {
-		return true, persistScreen(ctx, tx, c, shield.Evidence{DecisionAt: time.Now().UTC()}, prev, momentum)
+		return true, persistScreen(ctx, tx, c, shield.Evidence{DecisionAt: time.Now().UTC()}, prev, lane)
 	}
 	readCtx, cancel := context.WithTimeout(ctx, 28*time.Second)
 	evidence := reader.Capture(readCtx, c)
@@ -185,20 +208,23 @@ func (s Store) screenNext(ctx context.Context, reader SecurityReader, momentum b
 	if ctx.Err() != nil {
 		return false, ctx.Err()
 	}
-	return true, persistScreen(ctx, tx, c, evidence, prev, momentum)
+	return true, persistScreen(ctx, tx, c, evidence, prev, lane)
 }
-func (s Store) Screen(ctx context.Context, reader SecurityReader, interval time.Duration) {
+func (s Store) Screen(ctx context.Context, reader SecurityReader, interval time.Duration, queueWorkers int) {
 	var workers sync.WaitGroup
-	workers.Go(func() { s.screenLoop(ctx, reader, max(10*time.Second, interval), true) })
-	s.screenLoop(ctx, reader, interval, false)
+	workers.Go(func() { s.screenLoop(ctx, reader, max(10*time.Second, interval), momentumScan) })
+	for _, lane := range []scanLane{freshScan, backlogScan}[:queueWorkers] {
+		workers.Go(func() { s.screenLoop(ctx, reader, interval, lane) })
+	}
+	s.screenLoop(ctx, reader, interval, rotationScan)
 	workers.Wait()
 }
-func (s Store) screenLoop(ctx context.Context, reader SecurityReader, interval time.Duration, momentum bool) {
+func (s Store) screenLoop(ctx context.Context, reader SecurityReader, interval time.Duration, lane scanLane) {
 	for ctx.Err() == nil {
-		worked, err := s.screenNext(ctx, reader, momentum)
+		worked, err := s.screenNext(ctx, reader, lane)
 		delay := interval
 		if err != nil && ctx.Err() == nil {
-			slog.Warn("security worker retrying", "momentum", momentum, "error", err)
+			slog.Warn("security worker retrying", "lane", lane, "error", err)
 			delay = 15 * time.Second
 		}
 		if !worked {
@@ -217,9 +243,9 @@ func (s Store) saveScreen(ctx context.Context, c shield.Candidate, e shield.Evid
 		return err
 	}
 	defer tx.Rollback()
-	return persistScreen(ctx, tx, c, e, prev, false)
+	return persistScreen(ctx, tx, c, e, prev, rotationScan)
 }
-func persistScreen(ctx context.Context, tx *sql.Tx, c shield.Candidate, e shield.Evidence, prev int64, momentum bool) error {
+func persistScreen(ctx context.Context, tx *sql.Tx, c shield.Candidate, e shield.Evidence, prev int64, lane scanLane) error {
 	report := shield.Evaluate(c, e)
 	evidence, err := json.Marshal(e)
 	if err != nil {
@@ -233,8 +259,8 @@ func persistScreen(ctx context.Context, tx *sql.Tx, c shield.Candidate, e shield
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(64721,2)"); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible,momentum_scan,momentum_offset)
- VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,CASE WHEN $9 THEN (`+momentumOffset+`+1)%8 END) ON CONFLICT(discovery,rule_version,previous_id) DO NOTHING`, c.Sequence, prev, report.Mint, shield.Version, e.DecisionAt, evidence, raw, paper.SampleProbe(report, e), momentum)
+	_, err = tx.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible,momentum_scan,queue_scan,momentum_offset)
+ VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,CASE WHEN $9 OR $10 THEN (`+supplementalOffset+`+1)%8 END) ON CONFLICT(discovery,rule_version,previous_id) DO NOTHING`, c.Sequence, prev, report.Mint, shield.Version, e.DecisionAt, evidence, raw, paper.SampleProbe(report, e), lane == momentumScan, lane == freshScan || lane == backlogScan)
 	if err != nil {
 		return err
 	}

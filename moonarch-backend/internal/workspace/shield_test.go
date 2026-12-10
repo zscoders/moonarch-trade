@@ -446,7 +446,7 @@ func TestMomentumWorkerSharesPoolClaimAndPreservesRotation(t *testing.T) {
  FROM (VALUES ('quiet',-2),('rising',8)) x(symbol,pct)`)
 	check(err)
 	read := captureFunc(func(c shield.Candidate) shield.Evidence { return shield.Evidence{DecisionAt: time.Now().UTC()} })
-	if worked, err := s.screenNext(ctx, read, true); err != nil || worked {
+	if worked, err := s.screenNext(ctx, read, momentumScan); err != nil || worked {
 		t.Fatalf("no active AR-S2 slot: worked=%v error=%v", worked, err)
 	}
 	_, err = s.DB.ExecContext(ctx, `UPDATE paper_engine SET state='RUNNING',strategy=$1 WHERE mode='PAPER'`, paper.CandidatePolicy)
@@ -462,7 +462,7 @@ func TestMomentumWorkerSharesPoolClaimAndPreservesRotation(t *testing.T) {
 			case <-ctx.Done():
 			}
 			return shield.Evidence{DecisionAt: time.Now().UTC()}
-		}), true)
+		}), momentumScan)
 		done <- err
 	}()
 	select {
@@ -476,7 +476,7 @@ func TestMomentumWorkerSharesPoolClaimAndPreservesRotation(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	other, err := s.screenNext(ctx, read, true)
+	other, err := s.screenNext(ctx, read, momentumScan)
 	var baseline string
 	worked, baseErr := s.screenOne(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
 		baseline = c.Pair.BaseToken.Symbol
@@ -492,5 +492,110 @@ func TestMomentumWorkerSharesPoolClaimAndPreservesRotation(t *testing.T) {
 	check(s.DB.QueryRowContext(ctx, "SELECT count(*) FROM token_security_snapshots WHERE momentum_scan").Scan(&extra))
 	if turn != 1 || extra != 1 {
 		t.Fatalf("rotation turn %d and momentum screens %d", turn, extra)
+	}
+}
+
+func TestQueueWorkersScreenDistinctPoolsWhileFreshCaptureWaits(t *testing.T) {
+	ctx, open := testSchema(t)
+	s := Store{DB: open()}
+	defer s.DB.Close()
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO market_events(source,event_key,kind,observed_at,payload)
+ SELECT 'discovery',name,'pool.discovered',now()-age,jsonb_build_object(
+ 'dexId',dex,'baseToken',jsonb_build_object('address',mint,'symbol',name))
+ FROM (VALUES ('old','old','raydium',interval '1 day'),('alias','fresh','orca',interval '1 hour'),
+ ('next','next','raydium',interval '10 minutes'),('fresh','fresh','pumpswap',interval '30 seconds')) q(name,mint,dex,age) ORDER BY age DESC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan string, 1)
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.screenNext(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
+			started <- c.Pair.BaseToken.Symbol
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+			return shield.Evidence{DecisionAt: time.Now().UTC()}
+		}), freshScan)
+		done <- err
+	}()
+	defer func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	select {
+	case name := <-started:
+		if name != "fresh" {
+			t.Fatal("first fresh candidate", name)
+		}
+	case err := <-done:
+		done <- err
+		t.Fatal("fresh worker returned before capture", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	var names []string
+	read := captureFunc(func(c shield.Candidate) shield.Evidence {
+		names = append(names, c.Pair.BaseToken.Symbol)
+		return shield.Evidence{DecisionAt: time.Now().UTC()}
+	})
+	for _, tc := range []struct {
+		lane scanLane
+		work bool
+	}{
+		{freshScan, false},   // another replica cannot multiply the same lane
+		{backlogScan, true},  // oldest pool is independent of the blocked fresh capture
+		{backlogScan, true},  // skip the alias of the busy mint and keep draining
+		{backlogScan, false}, // only the busy mint remains
+	} {
+		if ok, err := s.screenNext(ctx, read, tc.lane); err != nil || ok != tc.work {
+			t.Fatalf("lane %d worked=%v error=%v", tc.lane, ok, err)
+		}
+	}
+	if len(names) != 2 || names[0] != "old" || names[1] != "next" {
+		t.Fatal("backlog captures", names)
+	}
+	var turn int
+	if err := s.DB.QueryRowContext(ctx, rotationTurn).Scan(&turn); err != nil || turn != 0 {
+		t.Fatalf("queue capture advanced ordinary rotation: turn=%d error=%v", turn, err)
+	}
+}
+
+func TestFreshQueueDrainsBacklogAndPausesAfterRateLimit(t *testing.T) {
+	ctx, open := testSchema(t)
+	s := Store{DB: open()}
+	defer s.DB.Close()
+	_, err := s.DB.ExecContext(ctx, `INSERT INTO market_events(source,event_key,kind,observed_at,payload)
+ SELECT 'discovery',name,'pool.discovered',now()-interval '1 day',
+ jsonb_build_object('baseToken',jsonb_build_object('symbol',name,'address',name))
+ FROM (VALUES ('one'),('two')) q(name)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	read := captureFunc(func(c shield.Candidate) shield.Evidence {
+		names = append(names, c.Pair.BaseToken.Symbol)
+		return shield.Evidence{DecisionAt: time.Now().UTC(), Issues: map[string]string{"holderScan": "RATE_LIMITED"}}
+	})
+	if ok, err := s.screenNext(ctx, read, freshScan); err != nil || !ok {
+		t.Fatal("fresh worker did not take backlog", ok, err)
+	}
+	for _, lane := range []scanLane{freshScan, backlogScan} {
+		if ok, err := s.screenNext(ctx, read, lane); err != nil || ok {
+			t.Fatal("worker continued during provider backoff", lane, ok, err)
+		}
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE token_security_snapshots SET observed_at=now()-interval '61 seconds'`); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.screenNext(ctx, read, backlogScan); err != nil || !ok {
+		t.Fatal("backlog did not resume", ok, err)
+	}
+	if len(names) != 2 || names[0] != "one" || names[1] != "two" {
+		t.Fatal("unexpected captures", names)
 	}
 }

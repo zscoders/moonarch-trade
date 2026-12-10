@@ -39,9 +39,7 @@ LEFT JOIN LATERAL (SELECT s.observed_at FROM token_security_snapshots s WHERE s.
  ORDER BY s.id DESC LIMIT 1) checked ON true
 WHERE e.payload->>'dexId' IN ('pumpswap','orca') AND e.payload#>>'{baseToken,address}' IS NOT NULL
  AND (checked.observed_at IS NULL OR checked.observed_at<now()-interval '60 seconds')
- AND NOT EXISTS(SELECT 1 FROM token_security_snapshots throttle
-    WHERE throttle.observed_at>=now()-interval '1 minute' AND 'RATE_LIMITED' IN
-    (throttle.evidence#>>'{issues,dex}',throttle.evidence#>>'{issues,chain}',throttle.evidence#>>'{issues,quotes}',throttle.evidence#>>'{issues,flow}'))
+ AND NOT EXISTS(` + recentScreenRateLimit + `)
  AND (EXISTS(SELECT 1 FROM paper_engine pe JOIN paper_capacity cap USING(session_id)
              WHERE pe.mode='PAPER' AND pe.state='RUNNING' AND pe.fault='' AND pe.strategy=$1
              AND cap.slots=0 AND cap.next_entry>0 AND cap.equity IS NOT NULL)
@@ -53,6 +51,6 @@ ORDER BY (e.payload#>>'{baseToken,address}' IS DISTINCT FROM (SELECT mint FROM l
  checked.observed_at ASC NULLS FIRST,e.sequence DESC LIMIT 1 FOR NO KEY UPDATE OF e SKIP LOCKED`
 
 // Discount committed supplemental snapshots from the original ID-based rotation.
-const momentumOffset = `coalesce((SELECT momentum_offset FROM token_security_snapshots
- WHERE momentum_scan ORDER BY id DESC LIMIT 1),0)`
-const rotationTurn = `SELECT (coalesce((SELECT max(id) FROM token_security_snapshots),0)-` + momentumOffset + `)%8 AS slot`
+const supplementalOffset = `coalesce((SELECT momentum_offset FROM token_security_snapshots
+ WHERE momentum_scan OR queue_scan ORDER BY id DESC LIMIT 1),0)`
+const rotationTurn = `SELECT (coalesce((SELECT max(id) FROM token_security_snapshots),0)-` + supplementalOffset + `)%8 AS slot`

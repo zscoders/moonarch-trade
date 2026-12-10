@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -64,6 +65,14 @@ func run() error {
 			return errors.New("MOONARCH_SCREEN_INTERVAL requires a duration of at least 5s")
 		}
 	}
+	queueWorkers := 2
+	if value := os.Getenv("MOONARCH_SCREEN_QUEUE_WORKERS"); value != "" {
+		var err error
+		queueWorkers, err = strconv.Atoi(value)
+		if err != nil || queueWorkers < 0 || queueWorkers > 2 {
+			return errors.New("MOONARCH_SCREEN_QUEUE_WORKERS must be 0, 1 or 2")
+		}
+	}
 	url := os.Getenv("DATABASE_URL")
 	if url == "" {
 		return errors.New("DATABASE_URL required")
@@ -73,7 +82,8 @@ func run() error {
 		return errors.New("invalid database configuration")
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(8)
+	// Each queue worker holds a claim and can read holder history on a second connection.
+	db.SetMaxOpenConns(8 + 2*queueWorkers)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	setup, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -179,7 +189,7 @@ func run() error {
 		return err
 	}
 	workers.Go(func() {
-		store.Screen(ctx, market.Screener{Solana: shieldRPC, Jupiter: jupiter, HeliusKey: os.Getenv("HELIUS_API_KEY"), KnownHolders: store.KnownHolderAccounts}, screenInterval)
+		store.Screen(ctx, market.Screener{Solana: shieldRPC, Jupiter: jupiter, HeliusKey: os.Getenv("HELIUS_API_KEY"), KnownHolders: store.KnownHolderAccounts}, screenInterval, queueWorkers)
 	})
 	workers.Go(func() { solana.Listen(ctx, wake) })
 	for _, source := range []market.Source{
