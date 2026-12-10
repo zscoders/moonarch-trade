@@ -63,9 +63,14 @@ WITH records AS (
   UNION ALL
   SELECT d.observed_at, e.mode, 'DECISION', d.screen_id::text,
          jsonb_build_object('action', d.action, 'reason', d.reason, 'strategy', d.policy,
-                            'symbol', s.report->>'symbol', 'impactBps', s.report#>'{features,maxImpactBps}')
+                            'symbol', s.report->>'symbol', 'impactBps', s.report#>'{features,maxImpactBps}',
+                            'modelProbeUsdc',CASE WHEN coalesce(fixed.prediction,native.prediction) IS NOT NULL THEN 1 END,
+                            'modelScores',coalesce(fixed.prediction,native.prediction)
+                              - ARRAY['at','mint','symbol','recordedAt','action','reason'])
   FROM paper_decisions d JOIN paper_engine e USING (session_id)
   JOIN token_security_snapshots s ON s.id=d.screen_id
+  LEFT JOIN paper_checkpoint_predictions fixed ON fixed.screen_id=d.screen_id AND fixed.run_id=d.checkpoint_run
+  LEFT JOIN research_predictions native ON native.screen_id=d.screen_id AND native.run_id=d.research_run
   WHERE d.observed_at >= now() - interval '24 hours'
   UNION ALL
   SELECT l.posted_at, e.mode, 'FILL', l.id::text,
