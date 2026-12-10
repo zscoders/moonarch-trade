@@ -14,7 +14,23 @@ flock -w 120 9
 mkdir -p "$root/releases" "$root/backups" "$root/keeper"
 export DOCKER_CONFIG
 DOCKER_CONFIG=$(mktemp -d)
-trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+runtime_changed=0
+activated=0
+rollback_started=0
+phase() { printf '[%s] %s\n' "$(date -u +%FT%TZ)" "$1"; }
+finish() {
+  local code=$?
+  trap - EXIT TERM INT
+  if (( code != 0 && runtime_changed && ! activated && ! rollback_started )); then
+    phase "Activation interrupted; restoring previous images"
+    rollback || echo 'Rollback failed; inspect the durable activation log.' >&2
+  fi
+  rm -rf -- "$DOCKER_CONFIG"
+  exit "$code"
+}
+trap finish EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
 # SSH sessions can omit the directory containing a system-wide or Snap CLI.
 export PATH="$PATH:/usr/local/bin:/usr/bin:/snap/bin"
 prepare_docker() {
@@ -52,6 +68,7 @@ prepare_docker() {
   "${docker_cli[@]}" compose version
 }
 # Preserve the registry token on stdin until Docker consumes it.
+phase "Preparing Docker and registry authentication"
 prepare_docker </dev/null
 "${docker_cli[@]}" login ghcr.io -u "$actor" --password-stdin >/dev/null
 target="$root/releases/$release"
@@ -108,17 +125,20 @@ preserve_operator() {
 INSERT INTO local_google_operator (pending_email) VALUES (:'owner') ON CONFLICT (singleton) DO NOTHING;
 SQL
 }
+phase "Pulling verified release images"
 stack "$target" pull
 # Use the target image's startup validator before recreating a running API.
 stack "$target" run --rm --no-deps -T api check-google-config
 # Start an existing stopped database too. A failed backup aborts before migrations.
 stack "$target" up -d --wait --wait-timeout 90 db
 backup="$root/backups/$release.dump"
+phase "Backing up the existing database"
 stack "$target" exec -T db pg_dump -U moonarch -d moonarch -Fc > "$backup.partial"
 stack "$target" exec -T db pg_restore --list < "$backup.partial" >/dev/null
 mv "$backup.partial" "$backup"
 # A research export holds a snapshot read lock for its entire transaction.
 # Check the target's embedded migrations before replacing any running service.
+phase "Checking database migration state"
 schema=$(stack "$target" run --rm --no-deps -T api schema-status)
 case "$schema" in
   current|pending) ;;
@@ -151,24 +171,33 @@ SQL
   fi
   stack "$target" run --rm --no-deps -T api migrate
 }
-if ! apply_pending_migrations || ! healthy "$target" || ! preserve_operator; then
+rollback() {
+  rollback_started=1
   # A pre-domain release has no ingress service to replace the failed one.
   if [[ ! -f "$previous/images.env" ]] || ! stack "$previous" config --services | grep -Fx ingress >/dev/null; then
     stack "$target" rm --stop --force ingress
   fi
   if [[ -f "$previous/images.env" ]]; then
     echo "Release failed. Reapplying previous images using the existing database." >&2
-    healthy "$previous" || { echo "Rollback health check failed. Backup: $backup" >&2; exit 1; }
+    healthy "$previous" || { echo "Rollback health check failed. Backup: $backup" >&2; return 1; }
   else
     stack "$target" stop web research research-observer api
   fi
+}
+phase "Applying migrations and verifying the target services"
+runtime_changed=1
+if ! apply_pending_migrations || ! healthy "$target" || ! preserve_operator; then
+  rollback
   exit 1
 fi
 ln -s "$target" "$root/current.$release"
 mv -Tf "$root/current.$release" "$root/current"
+activated=1
 echo "Activated $release"
+phase "Installing trade diagnostics and retaining rollback images"
 bash "$target/trade-log.sh" --install
 # The deploy lock still covers the active container, release history and cleanup.
 research_container=$(stack "$target" ps -q research)
 python3 "$target/retain-research-images.py" "$target" "$previous" "$research_container" "${docker_cli[@]}"
 df -hP "$root"
+phase "Release activation completed"

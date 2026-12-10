@@ -56,6 +56,7 @@ jobs:
   deploy:
     needs: publish
     runs-on: ubuntu-24.04
+    timeout-minutes: 45
     environment:
       name: production
       url: ${{ steps.origin.outputs.url }}
@@ -73,8 +74,8 @@ jobs:
       CADDY_IMAGE: ${{ needs.publish.outputs.caddy }}
     steps:
       - uses: actions/checkout@v4
-      - name: Test research image retention
-        run: python3 -m unittest discover -s deploy/tests -p 'test_retain_research_images.py'
+      - name: Test deployment recovery and image retention
+        run: python3 -m unittest discover -s deploy/tests -p 'test_*.py'
       - name: Resolve production HTTPS origin
         id: origin
         env:
@@ -101,7 +102,7 @@ jobs:
           [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
           printf '%s  moonarch_vault.so\n' "$digest" > "$RUNNER_TEMP/moonarch_vault.sha256"
           (cd deploy && sha256sum --check "$RUNNER_TEMP/moonarch_vault.sha256")
-      - name: Activate verified release over SSH
+      - name: Start and monitor durable VPS release
         env:
           VPS_HOST: ${{ vars.VPS_HOST || '43.173.38.125' }}
           VPS_USER: ${{ vars.VPS_USER || 'ubuntu' }}
@@ -126,14 +127,16 @@ jobs:
           export SSH_ASKPASS="$GITHUB_WORKSPACE/deploy/ssh-askpass.sh" SSH_ASKPASS_REQUIRE=force
           opts=(-o BatchMode=no -o PreferredAuthentications=password -o PubkeyAuthentication=no
                 -o NumberOfPasswordPrompts=1 -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519
-                -o "UserKnownHostsFile=$hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10)
+                -o "UserKnownHostsFile=$hosts" -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=10
+                -o ServerAliveInterval=15 -o ServerAliveCountMax=3)
           server="$VPS_USER@$VPS_HOST"
-          upload=$(ssh "${opts[@]}" -p "$VPS_PORT" "$server" 'bash -s' < deploy/prepare-upload.sh)
+          upload=$(timeout --kill-after=10s 180s ssh "${opts[@]}" -p "$VPS_PORT" "$server" 'bash -s' < deploy/prepare-upload.sh)
           [[ "$upload" =~ ^incoming\.[[:alnum:]]{8}$ ]]
           release="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           printf 'API_IMAGE=%s\nWEB_IMAGE=%s\nRESEARCH_IMAGE=%s\nDB_IMAGE=%s\n' "$API_IMAGE" "$WEB_IMAGE" "$RESEARCH_IMAGE" "$DB_IMAGE" > "$RUNNER_TEMP/images.env"
           printf 'CADDY_IMAGE=%s\nPUBLIC_URL=%s\n' "$CADDY_IMAGE" "$PUBLIC_URL" >> "$RUNNER_TEMP/images.env"
-          scp "${opts[@]}" -P "$VPS_PORT" deploy/compose.yaml deploy/activate.sh deploy/trade-log.sh deploy/retain-research-images.py \
+          timeout --kill-after=10s 240s scp "${opts[@]}" -P "$VPS_PORT" deploy/compose.yaml deploy/activate.sh deploy/release-job.py deploy/trade-log.sh deploy/retain-research-images.py \
             deploy/moonarch_vault.so deploy/phantom-setup.sh deploy/phantom-enable.sh deploy/install-signer.py "$RUNNER_TEMP/moonarch_vault.sha256" \
             "$RUNNER_TEMP/images.env" "${server}:moonarch-foundation/$upload/"
-          printf '%s' "$GH_TOKEN" | ssh "${opts[@]}" -p "$VPS_PORT" "$server" "bash 'moonarch-foundation/$upload/activate.sh' '$upload' '$release' '$GITHUB_ACTOR'"
+          python3 deploy/await-release.py --upload "$upload" --release "$release" --actor "$GITHUB_ACTOR" \
+            --server "$server" --port "$VPS_PORT" --hosts "$hosts"
