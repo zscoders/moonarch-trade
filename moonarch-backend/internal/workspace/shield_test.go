@@ -610,10 +610,16 @@ func TestQueuePrioritizesRecentSupportedPoolsAndReportsPreflight(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The telemetry window is based on the database clock, which may differ
+	// slightly from the host clock when PostgreSQL runs in a VM.
+	var observed time.Time
+	if err := s.DB.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&observed); err != nil {
+		t.Fatal(err)
+	}
 	names := []string{}
 	reader := captureFunc(func(c shield.Candidate) shield.Evidence {
 		names = append(names, c.Pair.BaseToken.Symbol)
-		return shield.Evidence{DecisionAt: time.Now().UTC(), Issues: map[string]string{"preflight": "LOW_LIQUIDITY"}}
+		return shield.Evidence{DecisionAt: observed, Issues: map[string]string{"preflight": "LOW_LIQUIDITY"}}
 	})
 	for _, lane := range []scanLane{backlogScan, freshScan, backlogScan} {
 		if worked, err := s.screenNext(ctx, reader, lane); err != nil || !worked {

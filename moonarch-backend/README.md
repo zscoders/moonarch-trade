@@ -56,6 +56,22 @@ The optional `--entry-reference-trial` setting for `train`, `watch`, and `verify
 
 Auto-compounding uses the shared settlement policy in `internal/capital`. A reconciled gain above the account's prior realized high allocates 70% to active cash, 20% to protected reserves, and 10% to the fee buffer, with sub-unit rounding retained in active cash. Future real-balance Live execution must use this policy by default on its own finalized net settlements and size orders from its own available capital. The current Live Market uses simulated receipts. A session can remain idle while no candidate qualifies. Compose provisions a server-side control capability for the loopback terminal. For a host API and frontend, configure the same private `MOONARCH_CONTROL_TOKEN_FILE` for both processes. [Policy and acceptance evidence](../moonarch-docs/docs/adr/0004-paper-baseline.md)
 
+## Paper agents
+
+[Paper Agents](http://localhost:3100/paper-agents) shows five versioned, rule-based strategies running on new Solana market data from the first startup after migration 042. The API runs all five. No model key, signer, or wallet is required. Each account starts with 8 USDC active, 20 protected and 2 for fees, and can open one 1 USDC position at a time. The original Paper and Live Market virtual accounts keep their own balances and settings.
+
+| Strategy | Entry requirements in addition to the shared screening and risk checks |
+| --- | --- |
+| AR-Blitz/1 | Five-minute buying pressure and momentum covering costs, with trade frequency above 1.5 times the hourly average. |
+| AR-Sage/1 | A negative one-hour return followed by a five-minute rebound covering costs, with more buys than sells. |
+| AR-Hype/1 | A Jupiter trending observation from the last five minutes, confirmed by short-term momentum and buying pressure. Trending measures market attention. There is no X or social sentiment feed. |
+| AR-Hex/1 | Strict Shield PASS with transaction evidence, positive one-hour net volume, at least 60% organic buy volume, at least 99% observed holder coverage and at most 25% in the top ten. |
+| AR-Ghost/1 | A positive one-hour return and all of the Blitz momentum and activity conditions plus the Hex flow and holder distribution conditions. |
+
+The accounts evaluate the same fresh, replay-verified sampling opportunities. A qualifying entry uses a shared pair of executable quote observations, with at most 50 bps impact per leg and a 150 bps round-trip budget including simulated fees. Each account records a decision even when its signal or risk checks decline the trade. Positions use the standard micro exit, with a +3% target, a −2% stop and a 180-second time limit. Earlier security exits can also apply. Missing sell routes remain visible as stranded positions until an executable quote returns. Positions, decisions and the shared screen cursor survive restarts. Pausing entries on one account leaves its exits running.
+
+The board ranks settled net P&L after fees. Read it alongside total equity, open exposure, the closed-trade count and peak-to-trough drawdown on settled P&L. Equity with an unpriced open position is unavailable. Each account also groups closed trades by the sign of the token’s one-hour price change at entry. All outcomes are simulated. Historical screens from before the experiment are excluded.
+
 ## Operations
 
 - `docker compose ps` and `docker compose logs api` show service health and polling failures.

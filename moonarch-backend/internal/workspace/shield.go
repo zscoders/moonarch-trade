@@ -376,9 +376,15 @@ type SecurityDetail struct {
 }
 
 func (s Store) Token(ctx context.Context, mint string, id int64) (SecurityDetail, error) {
+	return readToken(ctx, s.DB, mint, id)
+}
+
+func readToken(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, mint string, id int64) (SecurityDetail, error) {
 	var d SecurityDetail
 	var rawPair, rawEvidence, rawReport []byte
-	err := s.DB.QueryRowContext(ctx, `SELECT p.id,e.sequence,e.observed_at,e.payload,p.evidence,p.report FROM token_security_snapshots p
+	err := db.QueryRowContext(ctx, `SELECT p.id,e.sequence,e.observed_at,e.payload,p.evidence,p.report FROM token_security_snapshots p
  JOIN market_events e ON e.sequence=p.discovery WHERE p.mint=$1 AND ($2::bigint=0 OR p.id=$2) ORDER BY p.id DESC LIMIT 1`,
 		mint, id).Scan(&id, &d.Discovery.Sequence, &d.Discovery.ObservedAt, &rawPair, &rawEvidence, &rawReport)
 	if err != nil {

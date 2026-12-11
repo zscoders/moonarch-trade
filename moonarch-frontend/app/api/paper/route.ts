@@ -41,7 +41,15 @@ export async function POST(req: Request) {
     return Response.json({ code: "INVALID_PAPER_ORIGIN" }, { status: 403 });
   try {
     const b = await req.json();
-    if (!(await selected(b.mode, b.sessionId)))
+    const agentCommand = b.mode === "PAPER_AGENTS" && ["pause", "resume"].includes(b.action) && !b.strategy && !b.position;
+    let allowed = false;
+    if (agentCommand) {
+      const board = await backendFetch(new URL("/v1/paper-agents", base()), { cache: "no-store", signal: AbortSignal.timeout(5000) });
+      allowed = board.ok && (await board.json()).agents.some((agent: {sessionId: string}) => agent.sessionId === b.sessionId);
+    } else {
+      allowed = await selected(b.mode, b.sessionId);
+    }
+    if (!allowed)
       return Response.json({ code: "READ_ONLY" }, { status: 403 });
     const key = await capability();
     if (!key) return unavailable();

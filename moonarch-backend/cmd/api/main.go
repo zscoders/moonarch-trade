@@ -218,6 +218,18 @@ func run() error {
 		}
 		engines = append(engines, engine)
 	}
+	agents, err := store.AgentSimulators(ctx)
+	if err != nil {
+		return err
+	}
+	for _, agent := range agents {
+		if err := agent.AuditPaper(ctx, true); err != nil {
+			return err
+		}
+		workers.Go(func() { agent.RunExits(ctx, jupiter) })
+		workers.Go(func() { agent.Watch(ctx) })
+	}
+	workers.Go(func() { store.RunAgentEntries(ctx, jupiter) })
 	for _, engine := range engines {
 		workers.Go(func() { engine.RunExits(ctx, jupiter) })
 		workers.Go(func() { engine.Watch(ctx) })

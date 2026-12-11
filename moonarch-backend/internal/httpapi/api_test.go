@@ -86,6 +86,7 @@ func TestMemberPersonalWallet(t *testing.T) {
 		{"GET", "/v1/wallet?mode=PAPER", "", 200},
 		{"POST", "/v1/wallet", `{"action":"preview","mode":"SHADOW"}`, 403},
 		{"GET", "/v1/portfolio/summary", "", 403},
+		{"GET", "/v1/paper-agents", "", 403},
 		{"POST", "/v1/auto-trade/command", "{}", 403},
 		{"GET", "/v1/ai/integration", "", 403},
 		{"GET", "/v1/ws", "", 403},

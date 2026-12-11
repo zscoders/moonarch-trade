@@ -22,6 +22,9 @@ type PaperCommand struct {
 
 func (s Store) Command(ctx context.Context, c PaperCommand) error {
 	return (Simulator{s, c.Session}).paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
+		if paper.IsAgent(e.Strategy) && c.Action != "pause" && c.Action != "resume" {
+			return ErrConflict
+		}
 		if c.Session != e.ID || (c.Action != "set-strategy" && c.Strategy != "") {
 			return ErrConflict
 		}

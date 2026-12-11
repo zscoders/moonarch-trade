@@ -367,12 +367,12 @@ func capitalGate(ctx context.Context, tx *sql.Tx, session string) (string, error
  coalesce((SELECT sum(realized) FROM paper_ledger WHERE position_id IN (SELECT id FROM paper_positions WHERE session_id=$1) AND posted_at>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC'),0),
  greatest(30000000,coalesce((SELECT max(equity_units) FROM paper_events WHERE session_id=$1),0)),
  (SELECT count(*)=3 AND coalesce(bool_and(realized<0),false)
-  AND (strategy NOT IN ($2,$4) OR max(posted_at)>now()-interval '15 minutes')
+  AND (cap.strategy=$2 OR max(posted_at)>now()-interval '15 minutes')
   FROM (SELECT l.realized,l.posted_at FROM paper_ledger l JOIN paper_positions p ON p.id=l.position_id
         LEFT JOIN paper_decisions d ON d.session_id=p.session_id AND d.screen_id=p.screen_id
-        WHERE l.side='SELL' AND p.session_id=$1 AND coalesce(d.policy,$3)=cap.strategy
+        WHERE l.side='SELL' AND p.session_id=$1 AND coalesce(d.policy,$2)=cap.strategy
         ORDER BY l.id DESC LIMIT 3) x)
- FROM paper_capacity cap WHERE session_id=$1`, session, paper.SamplePolicy, paper.Policy, paper.CandidatePolicy).Scan(&nav, &equity, &emptyUnfunded, &dayPnL, &peak, &losses)
+ FROM paper_capacity cap WHERE session_id=$1`, session, paper.Policy).Scan(&nav, &equity, &emptyUnfunded, &dayPnL, &peak, &losses)
 	if err != nil {
 		return "", err
 	}

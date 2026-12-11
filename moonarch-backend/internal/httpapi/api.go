@@ -28,6 +28,15 @@ func NewWithVault(store workspace.Store, key string, auth GoogleAuth, vault *exe
 	app.Get("/v1/auth/google/callback", auth.callback)
 	app.Post("/v1/auth/logout", auth.logout)
 	app.Use("/v1", auth.requireSession)
+	app.Get("/v1/paper-agents", func(c fiber.Ctx) error {
+		ctx, cancel := context.WithTimeout(c.Context(), 4*time.Second)
+		defer cancel()
+		board, err := store.AgentBoard(ctx)
+		if err != nil {
+			return unavailable(c)
+		}
+		return c.JSON(board)
+	})
 	app.Get("/v1/research", researchRead(store))
 	app.Get("/v1/screener", func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(c.Context(), 3*time.Second)

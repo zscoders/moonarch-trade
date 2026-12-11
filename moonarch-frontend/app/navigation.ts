@@ -12,6 +12,7 @@ export const menus = [
     "TRADING & ENGINE",
     [
       ["layers", "Strategies", "strategies"],
+      ["lab", "Paper Agents", "paper-agents"],
       ["lab", "Research Lab", "research-lab"],
     ],
   ],

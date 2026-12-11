@@ -17,6 +17,7 @@ import {
 import { OpenAIIntegration } from "../settings/openai-integration";
 import { Wallet } from "../wallet/wallet";
 import { SmartMoney } from "../smart-money/activity";
+import { PaperAgents } from "../paper-agents/board";
 import { Research } from "./research";
 import { WorkspaceShell } from "../ui/workspace-shell";
 import { Skeleton } from "../ui/skeleton";
@@ -139,7 +140,7 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
   const stageParam = params.get("stage");
   const activityStage = isStage(stageParam) ? stageParam : "scanning";
   const hasChart = menu === "overview" || menu === "auto-trade";
-  const needsDesk = !["research-lab", "wallet", "smart-money"].includes(menu);
+  const needsDesk = !["research-lab", "wallet", "smart-money", "paper-agents"].includes(menu);
 
   const [response, setResponse] = useState<Workspace | null>(null);
   const [failedMode, setFailedMode] = useState<Mode | null>(null);
@@ -660,6 +661,8 @@ function WorkspaceTerminal({ menu, label, mode }: MenuProps & { mode: Mode }) {
         return <div className="grid">{usage}<OpenAIIntegration /></div>;
       case "wallet":
         return <Wallet mode={mode} />;
+      case "paper-agents":
+        return <PaperAgents />;
       case "research-lab":
         return <Research mode={mode} />;
     }

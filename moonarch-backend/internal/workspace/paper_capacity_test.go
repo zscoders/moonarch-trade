@@ -57,7 +57,7 @@ func TestGrowthSlotsUseSettledGainsAndShareOneExposureBudget(t *testing.T) {
 	ctx, open := testSchema(t)
 	s := Store{DB: open()}
 	defer s.DB.Close()
-	if _, err := s.DB.ExecContext(ctx, "UPDATE paper_engine SET strategy=$1", paper.CandidatePolicy); err != nil {
+	if _, err := s.DB.ExecContext(ctx, "UPDATE paper_engine SET strategy=$1 WHERE mode IN ('PAPER','SHADOW')", paper.CandidatePolicy); err != nil {
 		t.Fatal(err)
 	}
 	session, err := s.Session(ctx, "PAPER")
