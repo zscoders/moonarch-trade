@@ -10,6 +10,38 @@ jobs:
     uses: ./.github/workflows/backend.yml
   frontend:
     uses: ./.github/workflows/frontend.yml
+  infrastructure:
+    name: Resolve infrastructure image digests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      db: ${{ steps.images.outputs.db }}
+      caddy: ${{ steps.images.outputs.caddy }}
+    steps:
+      - name: Read PostgreSQL and Caddy manifests
+        id: images
+        shell: bash
+        run: |
+          set -euo pipefail
+          resolve() {
+            local key=$1 image=$2 attempt digest delay=5
+            for attempt in 1 2 3 4 5; do
+              if digest=$(timeout 40s docker buildx imagetools inspect "$image" --format '{{json .Manifest}}' | jq -er '.digest') &&
+                 [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+                printf '%s=%s@%s\n' "$key" "${image%:*}" "$digest" >> "$GITHUB_OUTPUT"
+                return 0
+              fi
+              if (( attempt < 5 )); then
+                echo "::warning::Could not resolve $image (attempt $attempt/5). Retrying."
+                sleep "$delay"
+                delay=$((delay * 2))
+              fi
+            done
+            echo "::error::Could not resolve a valid digest for $image after 5 attempts."
+            return 1
+          }
+          resolve db docker.io/library/postgres:17-alpine
+          resolve caddy docker.io/library/caddy:2-alpine
   publish:
     needs: [backend, frontend]
     if: github.ref == 'refs/heads/main'
@@ -21,8 +53,6 @@ jobs:
       api: ${{ steps.images.outputs.api }}
       web: ${{ steps.images.outputs.web }}
       research: ${{ steps.images.outputs.research }}
-      db: ${{ steps.images.outputs.db }}
-      caddy: ${{ steps.images.outputs.caddy }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -49,12 +79,8 @@ jobs:
             digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$RUNNER_TEMP/$name.json")
             echo "$name=$image@$digest" >> "$GITHUB_OUTPUT"
           done
-          docker pull postgres:17-alpine
-          docker image inspect --format 'db={{index .RepoDigests 0}}' postgres:17-alpine >> "$GITHUB_OUTPUT"
-          docker pull caddy:2-alpine
-          docker image inspect --format 'caddy={{index .RepoDigests 0}}' caddy:2-alpine >> "$GITHUB_OUTPUT"
   deploy:
-    needs: publish
+    needs: [publish, infrastructure]
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment:
@@ -70,8 +96,8 @@ jobs:
       API_IMAGE: ${{ needs.publish.outputs.api }}
       WEB_IMAGE: ${{ needs.publish.outputs.web }}
       RESEARCH_IMAGE: ${{ needs.publish.outputs.research }}
-      DB_IMAGE: ${{ needs.publish.outputs.db }}
-      CADDY_IMAGE: ${{ needs.publish.outputs.caddy }}
+      DB_IMAGE: ${{ needs.infrastructure.outputs.db }}
+      CADDY_IMAGE: ${{ needs.infrastructure.outputs.caddy }}
     steps:
       - uses: actions/checkout@v4
       - name: Test deployment recovery and image retention
