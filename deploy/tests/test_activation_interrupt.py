@@ -13,6 +13,11 @@ import unittest
 @unittest.skipUnless(shutil.which("flock") and os.uname().sysname == "Linux", "Linux deployment integration")
 class ActivationInterruptTest(unittest.TestCase):
     def test_disconnect_signal_restores_previous_services_under_deploy_lock(self):
+        for schema in ("current", "pending"):
+            with self.subTest(schema=schema):
+                self.check_interrupted_activation(schema)
+
+    def check_interrupted_activation(self, schema):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             root = home / "moonarch-foundation"
@@ -37,10 +42,8 @@ root=Path(os.environ['HOME'])/'moonarch-foundation'
 a=sys.argv[1:]
 with (root/'calls').open('a') as f:f.write(json.dumps(a)+'\\n')
 if 'login' in a:sys.stdin.read()
-if 'schema-status' in a:print('current')
+if 'schema-status' in a:print(os.environ['TEST_SCHEMA_STATUS'])
 if '--format' in a and 'json' in a:print('{"services":{"api":{"environment":{}}}}')
-if 'pg_dump' in a:print('dummy-backup')
-if 'pg_restore' in a:sys.stdin.read()
 if 'up' in a and a[-2:]==['db','api']:
  if any('/releases/'+ 'a'*40 in x for x in a):
   (root/'target-started').touch()
@@ -54,7 +57,8 @@ if 'up' in a and a[-2:]==['db','api']:
             curl.chmod(0o700)
             with (home / "log").open("wb") as log:
                 process = subprocess.Popen(["bash", str(script), upload.name, release, "operator"],
-                    env=dict(os.environ, HOME=str(home), PATH=str(binaries)+":"+os.environ['PATH']),
+                    env=dict(os.environ, HOME=str(home), PATH=str(binaries)+":"+os.environ['PATH'],
+                             TEST_SCHEMA_STATUS=schema),
                     stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
                 try:
                     process.stdin.write(b"dummy-token")
@@ -71,9 +75,13 @@ if 'up' in a and a[-2:]==['db','api']:
                         process.wait()
             self.assertTrue((root / "rollback-started").exists(), (home / "log").read_text())
             self.assertEqual((root / "current").resolve(), previous)
-            self.assertTrue((root / "backups" / (release+".dump")).exists())
+            self.assertFalse((root / "backups").exists())
             self.assertNotIn("dummy-token", (home / "log").read_text())
             calls=[json.loads(line) for line in (root / "calls").read_text().splitlines()]
+            commands = [args[-1] for args in calls]
+            self.assertIn("schema-status", commands)
+            self.assertEqual(commands.count("migrate"), int(schema == "pending"))
+            self.assertFalse(any("pg_dump" in args or "pg_restore" in args for args in calls))
             rollback=[a for a in calls if 'up' in a and a[-2:]==['db','api'] and str(previous / 'images.env') in a]
             self.assertEqual(len(rollback), 1)
 

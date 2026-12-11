@@ -11,7 +11,7 @@ incoming="$root/$upload"
 [[ -r "$settings" ]] || { echo "Missing $settings" >&2; exit 1; }
 exec 9>"$root/deploy.lock"
 flock -w 120 9
-mkdir -p "$root/releases" "$root/backups" "$root/keeper"
+mkdir -p "$root/releases" "$root/keeper"
 export DOCKER_CONFIG
 DOCKER_CONFIG=$(mktemp -d)
 runtime_changed=0
@@ -129,13 +129,7 @@ phase "Pulling verified release images"
 stack "$target" pull
 # Use the target image's startup validator before recreating a running API.
 stack "$target" run --rm --no-deps -T api check-google-config
-# Start an existing stopped database too. A failed backup aborts before migrations.
 stack "$target" up -d --wait --wait-timeout 90 db
-backup="$root/backups/$release.dump"
-phase "Backing up the existing database"
-stack "$target" exec -T db pg_dump -U moonarch -d moonarch -Fc > "$backup.partial"
-stack "$target" exec -T db pg_restore --list < "$backup.partial" >/dev/null
-mv "$backup.partial" "$backup"
 # A research export holds a snapshot read lock for its entire transaction.
 # Check the target's embedded migrations before replacing any running service.
 phase "Checking database migration state"
@@ -179,7 +173,7 @@ rollback() {
   fi
   if [[ -f "$previous/images.env" ]]; then
     echo "Release failed. Reapplying previous images using the existing database." >&2
-    healthy "$previous" || { echo "Rollback health check failed. Backup: $backup" >&2; return 1; }
+    healthy "$previous" || { echo "Rollback health check failed." >&2; return 1; }
   else
     stack "$target" stop web research research-observer api
   fi

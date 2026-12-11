@@ -82,7 +82,6 @@ def start(root, upload, release, actor, token):
         job = jobs / release
         if job.exists():
             # Retry after a lost SSH acknowledgement observes the original job.
-            # It must never recreate the API, overwrite status or make a backup.
             return status(root, release)
         if not (root / upload / "activate.sh").is_file():
             raise ValueError("Uploaded activation script is missing")

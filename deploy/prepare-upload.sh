@@ -40,19 +40,16 @@ if [[ ! -e "$root/current" && ! -L "$root/current" && -L "$legacy/current" ]]; t
   [[ "$previous" == "$legacy/releases/$release" && "$release" =~ ^[[:xdigit:]]{40}-[0-9]+-[0-9]+$ ]] || {
     echo 'Unrecognized legacy release path.' >&2; exit 1;
   }
-  for name in releases backups; do
-    if [[ -d "$legacy/$name" && ! -e "$root/$name" ]]; then
-      # Published releases and dumps are immutable. Same-device hard links
-      # avoid a second full set of dumps. Stage a copy on other filesystems.
-      if [[ $(stat -c %d "$root") == "$(stat -c %d "$legacy/$name")" ]] &&
-        cp -al "$legacy/$name" "$staging/$name.linked" 2>/dev/null; then
-        mv -T "$staging/$name.linked" "$root/$name"
-      else
-        cp -a --reflink=auto "$legacy/$name" "$staging/$name"
-        mv -T "$staging/$name" "$root/$name"
-      fi
+  if [[ -d "$legacy/releases" && ! -e "$root/releases" ]]; then
+    # Published releases are immutable. Hard-link them when possible.
+    if [[ $(stat -c %d "$root") == "$(stat -c %d "$legacy/releases")" ]] &&
+      cp -al "$legacy/releases" "$staging/releases.linked" 2>/dev/null; then
+      mv -T "$staging/releases.linked" "$root/releases"
+    else
+      cp -a --reflink=auto "$legacy/releases" "$staging/releases"
+      mv -T "$staging/releases" "$root/releases"
     fi
-  done
+  fi
   [[ -r "$root/releases/$release/compose.yaml" && -r "$root/releases/$release/images.env" ]] || {
     echo 'Current release could not be imported into the home directory.' >&2; exit 1;
   }
