@@ -129,6 +129,58 @@ func TestSolanaUnknownBoundaryDoesNotBootstrap(t *testing.T) {
 	}
 }
 
+func TestSolanaBoundedBackfillResumesWithoutGaps(t *testing.T) {
+	client := cursorClient(t, func(_ *http.Request, cfg map[string]any) any {
+		limit := int(cfg["limit"].(float64))
+		if limit > 256 || cfg["minContextSlot"] != float64(100) {
+			t.Fatal("write batch or committed boundary was not bounded")
+		}
+		high := 1000
+		if before, ok := cfg["before"].(string); ok {
+			if _, err := fmt.Sscanf(before, "sig%d", &high); err != nil {
+				t.Fatal(err)
+			}
+			high--
+		}
+		rows := []map[string]any{}
+		for slot := high; slot > 0 && len(rows) < limit; slot-- {
+			rows = append(rows, cursorRow(fmt.Sprint("sig", slot), uint64(slot)))
+		}
+		return rows
+	})
+	cursor := Cursor{Head: "sig100", HeadSlot: 100}
+	seen := map[string]bool{}
+	for page := 0; page < 10; page++ {
+		// Recreate the reader to prove persisted pagination survives a restart.
+		reader, _ := NewSolana(client, "")
+		batch, err := reader.Read(context.Background(), cursor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, event := range batch.Events {
+			if seen[event.Key] || event.Key == "sig100" {
+				t.Fatal("duplicate event or committed head emitted")
+			}
+			seen[event.Key] = true
+		}
+		cursor = batch.Cursor
+		if batch.Status != "BACKFILL" {
+			break
+		}
+		if cursor.Head != "sig100" || cursor.HeadSlot != 100 {
+			t.Fatal("head advanced before overlap")
+		}
+	}
+	if cursor != (Cursor{Head: "sig1000", HeadSlot: 1000}) || len(seen) != 900 {
+		t.Fatalf("incomplete bounded recovery: cursor=%+v events=%d", cursor, len(seen))
+	}
+	for slot := 101; slot <= 1000; slot++ {
+		if !seen[fmt.Sprint("sig", slot)] {
+			t.Fatalf("missing event %d", slot)
+		}
+	}
+}
+
 func TestSolanaFeedUsesExistingHeliusKeyWithoutExposingIt(t *testing.T) {
 	for _, tc := range []struct{ primary, key, host string }{
 		{"", "key+/fixture", "mainnet.helius-rpc.com"},

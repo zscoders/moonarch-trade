@@ -79,7 +79,7 @@ func TestSolanaCheckpointRecoveryPreservesJournalAndExactHead(t *testing.T) {
 					t.Error("invalid legacy pagination was reused")
 				}
 			} else {
-				if cfg.Before != "sig173" || cfg.Limit != 1000 {
+				if cfg.Before != "sig173" || cfg.Limit != 256 {
 					t.Error("valid continuation was lost")
 				}
 				high, low = 172, 100

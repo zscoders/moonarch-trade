@@ -18,9 +18,10 @@ const publicRPC = "https://solana-rpc.publicnode.com"
 const mainnetGenesis = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
 const signatureLimit = 128
 
-// RPC permits at most 1,000 signatures. Larger historical pages reduce recovery
-// requests; the current-head poll remains small. Neither mode skips a boundary.
-const backfillSignatureLimit = 1000
+// Bound historical writes as well as RPC responses. A 1,000-row insert can
+// exceed the journal's write deadline under disk pressure and hold other feeds
+// behind its shared commit lock. Smaller pages retain the same exact boundary.
+const backfillSignatureLimit = 256
 
 type Solana struct {
 	client    *http.Client
