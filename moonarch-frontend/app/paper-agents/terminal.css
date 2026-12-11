@@ -1,0 +1,332 @@
+.pa-terminal {
+  container-type: inline-size;
+  min-width: 0;
+}
+.pa-grid {
+  display: grid;
+  grid-template-columns: minmax(168px, 0.54fr) minmax(270px, 1.72fr) minmax(
+      210px,
+      0.74fr
+    );
+  gap: 10px;
+  align-items: stretch;
+}
+.pa-rail {
+  display: grid;
+  gap: 7px;
+}
+.pa-agent {
+  position: relative;
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 5px;
+  text-align: left;
+  padding: 11px 12px;
+  color: var(--foreground);
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  cursor: pointer;
+}
+.pa-agent::before {
+  content: "";
+  position: absolute;
+  left: -1px;
+  top: 13px;
+  bottom: 13px;
+  width: 2px;
+  border-radius: 3px;
+  background: var(--agent);
+}
+.pa-agent:hover,
+.pa-agent[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--agent) 6%, var(--surface));
+  border-color: color-mix(in srgb, var(--agent) 48%, var(--line));
+}
+.pa-agent-head,
+.pa-agent-state,
+.pa-panel-head,
+.pa-event > span,
+.pa-chart-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.pa-agent-head strong {
+  margin-right: auto;
+  font-size: 0.94rem;
+}
+.pa-icon {
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--agent) 45%, transparent);
+  border-radius: 5px;
+  color: var(--agent);
+  font: 16px monospace;
+}
+.pa-agent-head small,
+.pa-agent-state,
+.pa-agent-last,
+.pa-chart-foot,
+.pa-event small,
+.pa-event time {
+  color: var(--muted);
+  font-size: 0.68rem;
+}
+.pa-agent-state b,
+.pa-agent-state small {
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  font-weight: 550;
+}
+.pa-agent-last {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--agent);
+}
+.pa-market.card,
+.pa-tape.card {
+  padding: 0;
+  margin: 0;
+  overflow: hidden;
+  min-width: 0;
+}
+.pa-market {
+  display: flex;
+  flex-direction: column;
+}
+.pa-panel-head {
+  padding: 12px 14px;
+  min-height: 48px;
+  border-bottom: 1px solid var(--line);
+}
+.pa-panel-head h2 {
+  margin: 0;
+  line-height: 1.3;
+}
+.pa-panel-head small {
+  display: block;
+  font-size: 0.67rem;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+.pa-panel-head select {
+  max-width: 54%;
+  color: var(--text-secondary);
+  background: var(--raised);
+  padding: 5px 8px;
+  font: inherit;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+}
+.pa-price {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: baseline;
+  padding: 10px 14px 4px;
+  font:
+    600 1.25rem/1.3 ui-monospace,
+    monospace;
+  font-variant-numeric: tabular-nums;
+}
+.pa-price small,
+.pa-price span {
+  font-size: 0.66rem;
+  font-weight: 400;
+  color: var(--muted);
+}
+.pa-price span {
+  margin-left: auto;
+}
+.pa-plot {
+  flex: 1;
+  position: relative;
+  min-height: 248px;
+}
+.pa-canvas {
+  position: absolute;
+  inset: 0;
+}
+.pa-empty,
+.pa-chart-wait {
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.pa-empty {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.pa-chart-wait {
+  min-height: 260px;
+  flex: 1;
+}
+.pa-chart-foot {
+  padding: 7px 12px;
+  border-top: 1px solid var(--line);
+}
+.pa-tape {
+  display: flex;
+  flex-direction: column;
+}
+.pa-tape .tag.success {
+  color: var(--primary);
+}
+.pa-filters {
+  display: flex;
+  gap: 3px;
+  border-bottom: 1px solid var(--line);
+  padding: 6px 9px;
+}
+.pa-filters button {
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.7rem;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  padding: 4px 9px;
+  border-radius: 4px;
+}
+.pa-filters button[aria-pressed="true"] {
+  color: var(--foreground);
+  background: var(--raised-high);
+}
+.pa-events {
+  flex: 1 1 0;
+  overflow-y: auto;
+  min-height: 220px;
+  scrollbar-width: thin;
+}
+.pa-events p {
+  padding: 12px;
+}
+.pa-event {
+  border: none;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  padding: 9px 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.pa-event:hover {
+  background: var(--raised);
+}
+.pa-event strong {
+  font-size: 0.78rem;
+}
+.pa-event b,
+.pa-event time {
+  font:
+    500 0.65rem ui-monospace,
+    monospace;
+}
+.pa-event b {
+  color: #afbbcb;
+  text-transform: uppercase;
+}
+.pa-event[data-side="BUY"] b {
+  color: #54d5b1;
+}
+.pa-event[data-side="SELL"] b {
+  color: #f17e94;
+}
+.pa-event i {
+  font-style: normal;
+  color: var(--muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pa-event {
+    animation: pa-arrive 0.28s ease-out;
+  }
+  .pa-agent-last {
+    animation: pa-tick 0.6s ease-out;
+  }
+  @keyframes pa-arrive {
+    from {
+      opacity: 0.45;
+      transform: translateY(-3px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes pa-tick {
+    from {
+      color: white;
+    }
+  }
+}
+@container (max-width: 810px) {
+  .pa-grid {
+    grid-template-columns: minmax(161px, 0.6fr) minmax(220px, 1.4fr);
+  }
+  .pa-tape {
+    grid-column: 1 / -1;
+  }
+  .pa-events {
+    max-height: 250px;
+    flex-basis: auto;
+    min-height: 75px;
+  }
+}
+@container (max-width: 490px) {
+  .pa-grid {
+    display: flex;
+    flex-direction: column;
+  }
+  .pa-rail {
+    grid-template-columns: repeat(5, minmax(125px, 1fr));
+    overflow-x: auto;
+    padding-bottom: 5px;
+  }
+  .pa-agent {
+    padding: 8px;
+  }
+  .pa-agent-head {
+    flex-wrap: wrap;
+  }
+  .pa-agent-head small {
+    flex-basis: 100%;
+  }
+  .pa-agent-state {
+    flex-wrap: wrap;
+  }
+  .pa-plot {
+    min-height: 270px;
+  }
+}
+.pa-fill-caption {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding: 6px 12px;
+  font:
+    0.68rem ui-monospace,
+    monospace;
+  color: var(--muted);
+}
+.pa-fill-caption b {
+  color: var(--foreground);
+}
+.pa-credit {
+  align-self: flex-end;
+  margin: 0 12px 5px;
+  color: var(--muted);
+  font-size: 0.6rem;
+}

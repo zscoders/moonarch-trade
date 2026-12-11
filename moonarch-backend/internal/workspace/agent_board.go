@@ -8,11 +8,12 @@ import (
 )
 
 type AgentBoard struct {
-	StartedAt      time.Time   `json:"startedAt"`
-	CheckedAt      *time.Time  `json:"checkedAt"`
-	LatestScreenAt *time.Time  `json:"latestScreenAt"`
-	Evaluated      int64       `json:"evaluated"`
-	Agents         []AgentBook `json:"agents"`
+	StartedAt      time.Time       `json:"startedAt"`
+	CheckedAt      *time.Time      `json:"checkedAt"`
+	LatestScreenAt *time.Time      `json:"latestScreenAt"`
+	LatestToken    json.RawMessage `json:"latestToken"`
+	Evaluated      int64           `json:"evaluated"`
+	Agents         []AgentBook     `json:"agents"`
 }
 type AgentBook struct {
 	Policy         string          `json:"policy"`
@@ -43,7 +44,10 @@ func (s Store) AgentBoard(ctx context.Context) (AgentBoard, error) {
 		return a, err
 	}
 	defer tx.Rollback()
-	if err = tx.QueryRowContext(ctx, "SELECT started_at,checked_at,evaluated,(SELECT observed_at FROM token_security_snapshots ORDER BY id DESC LIMIT 1) FROM paper_agent_desk").Scan(&a.StartedAt, &a.CheckedAt, &a.Evaluated, &a.LatestScreenAt); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT started_at,checked_at,evaluated,t.observed_at,
+ coalesce(t.token,'null'::jsonb) FROM paper_agent_desk LEFT JOIN LATERAL
+ (SELECT observed_at,jsonb_build_object('mint',mint,'pool',report->>'pool','symbol',report->>'symbol') token
+ FROM token_security_snapshots ORDER BY id DESC LIMIT 1) t ON true`).Scan(&a.StartedAt, &a.CheckedAt, &a.Evaluated, &a.LatestScreenAt, &a.LatestToken); err != nil {
 		return a, err
 	}
 	// Drawdown uses settled positions including both fees. A stranded/open trade
@@ -58,7 +62,7 @@ func (s Store) AgentBoard(ctx context.Context) (AgentBoard, error) {
  SELECT id,closed_at,realized,30000000+sum(realized) OVER(ORDER BY closed_at,id) nav
  FROM paper_positions WHERE session_id=e.session_id AND state='CLOSED') x) y) h
  CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(v ORDER BY n DESC),'[]') rows FROM (
- SELECT t.id n,jsonb_build_object('screen',t.id::text,'mint',t.mint,'symbol',t.report->>'symbol','action',d.action,
+ SELECT t.id n,jsonb_build_object('screen',t.id::text,'mint',t.mint,'pool',t.report->>'pool','symbol',t.report->>'symbol','action',d.action,
  'reason',d.reason,'score',d.score,'components',d.components,'at',d.observed_at) v FROM
  (SELECT * FROM paper_decisions WHERE session_id=e.session_id ORDER BY observed_at DESC LIMIT 5) d
  JOIN token_security_snapshots t ON t.id=d.screen_id) recent) d

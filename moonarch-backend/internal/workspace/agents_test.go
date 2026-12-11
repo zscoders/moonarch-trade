@@ -108,6 +108,26 @@ func TestAgentDeskComparison(t *testing.T) {
 			t.Fatalf("missing shared fill %s decisions %s", v.Policy, v.Decisions)
 		}
 	}
+	initialEvents, cursor, more, err := s.AgentEvents(ctx, AgentCursor{}, true)
+	check(err)
+	if more || len(initialEvents) != 5 {
+		t.Fatalf("initial agent events %v", initialEvents)
+	}
+	for _, entry := range initialEvents {
+		if entry.Kind != "decision" || entry.Pool != d.Report.Pool || entry.Net != nil {
+			t.Fatal(entry)
+		}
+	}
+	parsed, err := ParseAgentCursor(cursor.String())
+	check(err)
+	if parsed != cursor {
+		t.Fatal("invalid cursor round-trip")
+	}
+	points, err := s.AgentQuoteHistory(ctx, mint, d.Report.Pool)
+	check(err)
+	if len(points) == 0 || points[0].Price <= 0 {
+		t.Fatalf("missing archived quote: %v", points)
+	}
 	// Recovery and retries must leave the same five decisions intact.
 	check(s.DB.Close())
 	s = Store{open()}
@@ -152,6 +172,23 @@ func TestAgentDeskComparison(t *testing.T) {
 		if v.Closed != 1 || v.Wins != 1 || v.Net != 48000 || v.Fees != 2000 || v.Equity == nil || *v.Equity != 30048000 {
 			t.Fatal(v)
 		}
+	}
+	receipts, resumed, more, err := s.AgentEvents(ctx, cursor, false)
+	check(err)
+	counts := map[string]int{}
+	for _, receipt := range receipts {
+		if receipt.Kind != "fill" || receipt.Mint != mint || (receipt.Action == "SELL" && (receipt.Net == nil || *receipt.Net != 48000)) {
+			t.Fatal(receipt)
+		}
+		counts[receipt.Action]++
+	}
+	if more || counts["BUY"] != 4 || counts["SELL"] != 4 {
+		t.Fatalf("incorrect fills: %v", receipts)
+	}
+	empty, _, _, err := s.AgentEvents(ctx, resumed, false)
+	check(err)
+	if len(empty) != 0 {
+		t.Fatal("replayed receipt", empty)
 	}
 	for _, m := range []string{"PAPER", "SHADOW"} {
 		v, err := s.Session(ctx, m)

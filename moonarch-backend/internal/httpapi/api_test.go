@@ -53,6 +53,8 @@ func TestModeAndMethodBoundary(t *testing.T) {
 	}{
 		{"GET", "/healthz", 200}, {"GET", "/v1/auto-trade/session?mode=LIVE", 403},
 		{"GET", "/v1/auto-trade/session?mode=unknown", 400},
+		{"GET", "/v1/paper-agents/socket?after=bad", 400},
+		{"GET", "/v1/paper-agents/quotes?mint=invalid", 400},
 		{"GET", "/v1/ingestion/replay?limit=101", 400},
 		{"GET", "/v1/ingestion/replay?source=other", 400},
 		{"GET", "/v1/ingestion/replay?after=4&through=3", 400},
@@ -87,6 +89,8 @@ func TestMemberPersonalWallet(t *testing.T) {
 		{"POST", "/v1/wallet", `{"action":"preview","mode":"SHADOW"}`, 403},
 		{"GET", "/v1/portfolio/summary", "", 403},
 		{"GET", "/v1/paper-agents", "", 403},
+		{"GET", "/v1/paper-agents/socket", "", 403},
+		{"GET", "/v1/paper-agents/quotes", "", 403},
 		{"POST", "/v1/auto-trade/command", "{}", 403},
 		{"GET", "/v1/ai/integration", "", 403},
 		{"GET", "/v1/ws", "", 403},
