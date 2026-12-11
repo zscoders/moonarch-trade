@@ -13,10 +13,14 @@ import (
 
 // The browser presents its existing HttpOnly operator cookie. This read-only
 // route accepts only the configured terminal origin, including through the proxy.
-func agentSocket(store workspace.Store, login GoogleAuth) fiber.Handler {
-	up := ws.FastHTTPUpgrader{CheckOrigin: func(ctx *fasthttp.RequestCtx) bool {
+func agentUpgrader(login GoogleAuth) ws.FastHTTPUpgrader {
+	return ws.FastHTTPUpgrader{CheckOrigin: func(ctx *fasthttp.RequestCtx) bool {
 		return login.origin != "" && string(ctx.Request.Header.Peek("Origin")) == login.origin
 	}}
+}
+
+func agentSocket(store workspace.Store, login GoogleAuth) fiber.Handler {
+	up := agentUpgrader(login)
 	return func(c fiber.Ctx) error {
 		var cursor workspace.AgentCursor
 		initial := c.Query("after") == ""

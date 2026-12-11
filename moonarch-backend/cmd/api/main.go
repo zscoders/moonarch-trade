@@ -151,7 +151,7 @@ func run() error {
 	if vaultErr != nil {
 		slog.Error("Vault trading unavailable", "error", vaultErr)
 	}
-	server := httpapi.NewWithVault(store, key, auth, vault, keeper != nil)
+
 	addr := os.Getenv("MOONARCH_LISTEN")
 	if addr == "" {
 		addr = "127.0.0.1:8180"
@@ -161,6 +161,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	server := httpapi.NewWithVault(store, key, auth, vault, keeper != nil, solana)
 	dexClient := &http.Client{Timeout: 18 * time.Second, CheckRedirect: client.CheckRedirect}
 	reader := market.Reader{Client: dexClient}
 	jupiter := market.Jupiter{CatalogMintPage: store.CatalogMintPage, Client: client, DEXClient: dexClient, APIKey: os.Getenv("JUPITER_API_KEY")}

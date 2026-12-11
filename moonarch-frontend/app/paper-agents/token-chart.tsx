@@ -12,25 +12,30 @@ import {
 } from "lightweight-charts";
 import type { AgentEvent, Token } from "./use-agent-stream";
 
-type Candle = {
-  time: UTCTimestamp;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-};
-type Prices = { source: "market" | "quotes"; bars: Candle[] };
+import { SwapCandles, type Candle, type Prices } from "./swap-candles";
+import { subscribePool, type SwapState } from "./pool-socket";
 
-const price = (v: number) =>
-  Number(v.toPrecision(6)).toLocaleString("en-US", {
-    maximumSignificantDigits: 6,
-  });
-const time = (s: number) =>
-  new Date(s * 1000).toLocaleTimeString("en-GB", {
-    timeZone: "Asia/Jakarta",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
+const swapLabels: Record<SwapState, string> = {
+  connecting: "Connecting swap feed",
+  subscribed: "Listening for swaps",
+  awaiting_usd: "Waiting for USD reference",
+  disconnected: "Swap feed reconnecting",
+  unsupported: "Historical prices only",
+  rpc_denied: "RPC access denied · historical prices only",
+};
+
+const price = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 6 })
+  .format;
+const minuteFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Jakarta",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+const clockFormatter = new Intl.DateTimeFormat("en-GB", {
+  timeZone: "Asia/Jakarta",
+  timeStyle: "medium",
+});
+const time = (s: number) => minuteFormatter.format(s * 1000);
 
 function initChart(container: HTMLDivElement) {
   const chart = createChart(container, {
@@ -80,28 +85,51 @@ export function TokenChart({
 }) {
   const container = useRef<HTMLDivElement>(null);
   const view = useRef<ReturnType<typeof initChart> | null>(null);
-  const [data, setData] = useState<Prices>();
+  const [last, setLast] = useState<Candle>();
+  const [times, setTimes] = useState<Set<number>>(() => new Set());
+  const [source, setSource] = useState<Prices["source"]>("market");
+  const [marketHistory, setMarketHistory] = useState(false);
+  const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  const hasHistory = useRef(false);
-  const source = useRef("");
+  const [streamState, setStreamState] = useState<SwapState>("connecting");
+  const [swapTime, setSwapTime] = useState(0);
+  const refresh = useRef<() => void>(() => {});
   const latestFill = fills.find(
     (event) => event.mint === token.mint && event.pool === token.pool,
   );
+  const { mint, pool } = token;
   useEffect(() => {
     const current = initChart(container.current!);
     view.current = current;
-    return () => {
-      current.chart.remove();
-      view.current = null;
-      source.current = "";
-    };
-  }, []);
-  useEffect(() => {
+    const model = new SwapCandles();
+    let lastBar: Candle | undefined;
+    let axis: Prices["source"] | undefined;
+    let fittedHistory = false;
+    function drawHistory() {
+      const bars = model.bars();
+      current.series.setData(bars);
+      if (
+        bars.length &&
+        (axis !== model.source || (model.hasMarketHistory && !fittedHistory))
+      )
+        current.chart.timeScale().fitContent();
+      fittedHistory = model.hasMarketHistory;
+      axis = bars.length ? model.source : undefined;
+      lastBar = bars.at(-1);
+      setLast(lastBar);
+      setSource(model.source);
+      setMarketHistory(model.hasMarketHistory);
+      setTimes(new Set(bars.map((b) => b.time)));
+    }
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
+    let reading = false;
     async function read() {
+      if (reading || controller.signal.aborted) return;
+      clearTimeout(timer);
+      reading = true;
       try {
-        const q = new URLSearchParams({ mint: token.mint, pool: token.pool });
+        const q = new URLSearchParams({ mint, pool });
         const result = await fetch("/api/paper-agents/candles?" + q, {
           signal: controller.signal,
           cache: "no-store",
@@ -109,36 +137,55 @@ export function TokenChart({
         if (!result.ok) throw Error();
         const next: Prices = await result.json();
         if (!controller.signal.aborted) {
-          if (!next.bars.length && hasHistory.current) {
-            setFailed(true);
-          } else {
-            setData(next);
-            hasHistory.current = next.bars.length > 0;
-            setFailed(false);
-          }
+          setFailed(
+            (!next.bars.length && !!lastBar) ||
+              (next.source === "quotes" && model.hasMarketHistory),
+          );
+          model.replaceHistory(next);
+          drawHistory();
+          setLoaded(true);
         }
       } catch {
         if (!controller.signal.aborted) setFailed(true);
       } finally {
+        reading = false;
         if (!controller.signal.aborted) timer = setTimeout(read, 30000);
       }
     }
+    refresh.current = read;
     void read();
+    const unsubscribe = subscribePool(
+      { mint, pool },
+      (swap) => {
+        const bar = model.add(swap);
+        if (!bar) return;
+        setSwapTime((t) => Math.max(t, swap.at));
+        if (!lastBar || axis !== model.source || bar.time < lastBar.time) {
+          drawHistory();
+        } else {
+          current.series.update(bar);
+          if (bar.time !== lastBar.time)
+            setTimes(new Set(model.bars().map((b) => b.time)));
+          lastBar = bar;
+          setLast(bar);
+        }
+      },
+      setStreamState,
+      read,
+    );
     return () => {
       controller.abort();
       clearTimeout(timer);
+      unsubscribe();
+      refresh.current = () => {};
+      current.chart.remove();
+      view.current = null;
     };
-  }, [token.mint, token.pool, latestFill?.id]);
+  }, [mint, pool]);
   useEffect(() => {
-    if (!view.current || !data) return;
-    view.current.series.setData(data.bars);
-    if (data.bars.length && source.current !== data.source) {
-      view.current.chart.timeScale().fitContent();
-      source.current = data.source;
-    }
-  }, [data]);
+    if (latestFill?.id) refresh.current();
+  }, [latestFill?.id]);
   const markers = useMemo(() => {
-    const times = new Set(data?.bars.map((b) => Number(b.time)));
     const groups = new Map<
       string,
       { minute: UTCTimestamp; action: string; agents: Set<string> }
@@ -166,16 +213,15 @@ export function TokenChart({
         color: action === "BUY" ? "#54d5b1" : "#f17e94",
         text: [...agents].join(" + ") + " " + action,
       }));
-  }, [fills, token.mint, token.pool, data]);
+  }, [fills, token.mint, token.pool, times]);
   useEffect(() => {
     view.current?.markers.setMarkers(markers);
   }, [markers]);
-  const last = data?.bars.at(-1);
   return (
     <>
       <div className="pa-price">
         {last ? price(last.close) : "—"}{" "}
-        <small>{data?.source === "quotes" ? "USDC" : "USD"}</small>
+        <small>{source === "quotes" ? "USDC" : "USD"}</small>
         {last && (
           <span>
             O {price(last.open)} &nbsp; H {price(last.high)} &nbsp; L{" "}
@@ -189,7 +235,7 @@ export function TokenChart({
           <div className="pa-empty">
             {failed
               ? "Price feed unavailable"
-              : data
+              : loaded
                 ? "No observed prices for this pool"
                 : "Loading token prices…"}
           </div>
@@ -210,14 +256,21 @@ export function TokenChart({
       )}
       <div className="pa-chart-foot">
         <span>
-          {data?.source === "quotes"
+          {source === "quotes"
             ? "Sampled Jupiter buy quotes · USDC"
-            : "GeckoTerminal · USD"}{" "}
+            : marketHistory
+              ? "GeckoTerminal · USD"
+              : "Solana swaps · USD"}{" "}
           · 1 min
         </span>
         <span>
+          {streamState === "subscribed" && swapTime
+            ? "Last swap " + clockFormatter.format(swapTime * 1000) + " WIB"
+            : swapLabels[streamState]}
+        </span>
+        <span>
           {failed
-            ? "Update delayed"
+            ? "History delayed"
             : last
               ? "Last bar " + time(last.time) + " WIB"
               : "—"}

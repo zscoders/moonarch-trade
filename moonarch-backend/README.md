@@ -58,6 +58,8 @@ Auto-compounding uses the shared settlement policy in `internal/capital`. A reco
 
 ## Paper agents
 
+The token chart loads one-minute USD candles from GeckoTerminal. For PumpSwap and Orca Whirlpool pools, the API subscribes to confirmed Solana swap logs for the selected pool and pushes each observed execution price to the browser. Switching pools closes the previous subscription. Other venues show historical prices. The API uses `MOONARCH_SOLANA_RPC_URL` or the existing `HELIUS_API_KEY` for the live feed, with a public mainnet endpoint as the default. The configured RPC must support WebSocket `logsSubscribe`.
+
 [Paper Agents](http://localhost:3100/paper-agents) shows five versioned, rule-based strategies running on new Solana market data from the first startup after migration 042. The API runs all five. No model key, signer, or wallet is required. Each account starts with 8 USDC active, 20 protected and 2 for fees, and can open one 1 USDC position at a time. The original Paper and Live Market virtual accounts keep their own balances and settings.
 
 | Strategy | Entry requirements in addition to the shared screening and risk checks |

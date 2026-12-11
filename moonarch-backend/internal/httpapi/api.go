@@ -16,10 +16,10 @@ import (
 )
 
 func New(store workspace.Store, key string, auth GoogleAuth) *fiber.App {
-	return NewWithVault(store, key, auth, nil, false)
+	return NewWithVault(store, key, auth, nil, false, nil)
 }
 
-func NewWithVault(store workspace.Store, key string, auth GoogleAuth, vault *execution.VaultMarket, keeperReady bool) *fiber.App {
+func NewWithVault(store workspace.Store, key string, auth GoogleAuth, vault *execution.VaultMarket, keeperReady bool, swaps *market.Solana) *fiber.App {
 	started := time.Now().UTC()
 	app := fiber.New(fiber.Config{AppName: "moonarch.trade", ReadTimeout: 5 * time.Second, WriteTimeout: workspace.AIReviewTimeout + 5*time.Second, IdleTimeout: 30 * time.Second, BodyLimit: 4096})
 	app.Use(func(c fiber.Ctx) error { c.Set("Cache-Control", "no-store"); return c.Next() })
@@ -41,6 +41,7 @@ func NewWithVault(store workspace.Store, key string, auth GoogleAuth, vault *exe
 		}
 		return c.JSON(quotes)
 	})
+	app.Get("/v1/paper-agents/swaps", poolSwapSocket(store, auth, swaps))
 	app.Get("/v1/paper-agents/socket", agentSocket(store, auth))
 	app.Get("/v1/paper-agents", func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(c.Context(), 4*time.Second)

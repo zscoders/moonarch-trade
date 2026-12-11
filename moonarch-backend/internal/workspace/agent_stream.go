@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strconv"
@@ -149,4 +150,19 @@ func (s Store) AgentQuoteHistory(ctx context.Context, mint, pool string) ([]Agen
 		points = append(points, p)
 	}
 	return points, rows.Err()
+}
+
+// AgentChartPair binds the subscription to the exact pair seen by the screener.
+func (s Store) AgentChartPair(ctx context.Context, mint, pool string) (shield.Pair, error) {
+	var raw []byte
+	err := s.DB.QueryRowContext(ctx, `SELECT evidence->'pair' FROM token_security_snapshots
+ WHERE mint=$1 AND report->>'pool'=$2 ORDER BY id DESC LIMIT 1`, mint, pool).Scan(&raw)
+	var p shield.Pair
+	if err == nil {
+		err = json.Unmarshal(raw, &p)
+	}
+	if err == nil && (p.ChainID != "solana" || p.PairAddress != pool || p.BaseToken.Address != mint || !shield.ValidKey(p.QuoteToken.Address)) {
+		return p, sql.ErrNoRows
+	}
+	return p, err
 }
