@@ -98,7 +98,8 @@ func (s Store) screenNext(ctx context.Context, reader SecurityReader, lane scanL
  SELECT discovery,max(id) AS last_candidate FROM token_security_snapshots
  WHERE (SELECT slot FROM turn)=6 AND rule_version=$1 AND (sample_eligible OR report->>'verdict'='PASS')
  AND observed_at BETWEEN now()-interval '1 hour' AND now()
- AND EXISTS(SELECT 1 FROM paper_engine WHERE mode='PAPER' AND state='RUNNING' AND fault='' AND strategy=$9)
+ AND EXISTS(SELECT 1 FROM paper_engine WHERE ((mode='PAPER' AND strategy=$9) OR mode IN `+agentModes+`)
+            AND state='RUNNING' AND fault='')
  GROUP BY discovery
  ),
  live_pools AS MATERIALIZED (

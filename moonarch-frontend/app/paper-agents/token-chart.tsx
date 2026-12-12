@@ -11,6 +11,7 @@ import {
   type UTCTimestamp,
 } from "lightweight-charts";
 import type { AgentEvent, Token } from "./use-agent-stream";
+import { useLiveClock } from "../ui/use-live-clock";
 
 import { SwapCandles, type Candle, type Prices } from "./swap-candles";
 import { subscribePool, type SwapState } from "./pool-socket";
@@ -93,6 +94,10 @@ export function TokenChart({
   const [failed, setFailed] = useState(false);
   const [streamState, setStreamState] = useState<SwapState>("connecting");
   const [swapTime, setSwapTime] = useState(0);
+  const idleSeconds = useLiveClock(
+    (now) => Math.max(0, Math.floor(now / 1000) - swapTime),
+    streamState === "subscribed" && !!swapTime,
+  );
   const refresh = useRef<() => void>(() => {});
   const latestFill = fills.find(
     (event) => event.mint === token.mint && event.pool === token.pool,
@@ -131,7 +136,10 @@ export function TokenChart({
       try {
         const q = new URLSearchParams({ mint, pool });
         const result = await fetch("/api/paper-agents/candles?" + q, {
-          signal: controller.signal,
+          signal: AbortSignal.any([
+            controller.signal,
+            AbortSignal.timeout(14000),
+          ]),
           cache: "no-store",
         });
         if (!result.ok) throw Error();
@@ -265,7 +273,12 @@ export function TokenChart({
         </span>
         <span>
           {streamState === "subscribed" && swapTime
-            ? "Last swap " + clockFormatter.format(swapTime * 1000) + " WIB"
+            ? idleSeconds >= 30
+              ? "No new swap for " +
+                (idleSeconds < 60
+                  ? idleSeconds + "s"
+                  : Math.floor(idleSeconds / 60) + "m")
+              : "Last swap " + clockFormatter.format(swapTime * 1000) + " WIB"
             : swapLabels[streamState]}
         </span>
         <span>

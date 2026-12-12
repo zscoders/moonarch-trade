@@ -24,7 +24,11 @@ const firstScreenPool = `SELECT e.sequence,e.observed_at,e.payload,0,NULL::times
    AND l.classid=64723 AND l.objsubid=2 AND l.objid=hashtext(e.payload#>>'{baseToken,address}')::oid) `
 
 const backlogScreenOrder = `ORDER BY e.sequence LIMIT 1 FOR NO KEY UPDATE OF e SKIP LOCKED`
+
+// Every eighth supplemental turn falls through to the oldest unseen pool,
+// even when new supported listings arrive continuously.
 const supportedBacklogOrder = `AND e.payload->>'dexId' IN ('pumpswap','orca')
+ AND (` + supplementalOffset + `) <> 7
  ORDER BY e.sequence DESC LIMIT 1 FOR NO KEY UPDATE OF e SKIP LOCKED`
 const freshScreenOrder = `AND e.observed_at BETWEEN now()-interval '5 minutes' AND now()
  AND e.payload->>'dexId' IN ('pumpswap','orca')

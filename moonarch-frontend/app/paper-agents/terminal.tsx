@@ -1,11 +1,14 @@
 "use client";
 
-import { useState, type CSSProperties } from "react";
+import { useMemo, useState, type CSSProperties } from "react";
+import { useLiveClock } from "../ui/use-live-clock";
 import { Badge, Card } from "../ui/components";
 import { human, name, usd, type Board } from "./model";
 import { TokenChart } from "./token-chart";
 import {
+  mergeEvents,
   type AgentEvent,
+  type AgentScan,
   type Token,
   type useAgentStream,
 } from "./use-agent-stream";
@@ -28,9 +31,11 @@ const validToken = (asset: Token | undefined | null): asset is Token =>
   !!asset?.pool && !!asset.mint;
 const tokenName = (asset: Token) => asset.symbol || asset.mint.slice(0, 7);
 const eventLabel = (evt: AgentEvent) =>
-  evt.kind === "fill"
-    ? "Paper " + evt.action.toLowerCase()
-    : evt.action + " decision";
+  evt.kind === "scan"
+    ? "Scan · " + evt.action
+    : evt.kind === "fill"
+      ? "Paper " + evt.action.toLowerCase()
+      : evt.action + " decision";
 
 type Props = {
   board: Board | null;
@@ -39,38 +44,133 @@ type Props = {
   onSelect: (policy: string) => void;
 };
 
+function elapsed(now: number, at: number) {
+  if (!now || !at) return "—";
+  const seconds = Math.max(0, Math.floor((now - at) / 1000));
+  return seconds < 60 ? seconds + "s ago" : Math.floor(seconds / 60) + "m ago";
+}
+
+function ScannerStatus({
+  board,
+  latest,
+  receivedAt,
+}: {
+  board: Board | null;
+  latest?: AgentScan;
+  receivedAt: number;
+}) {
+  const now = useLiveClock((t) => t);
+  const at = Date.parse(latest?.at ?? board?.latestScreenAt ?? "");
+  return (
+    <div className="pa-scanner">
+      <span>
+        <b>Scanner</b> {latest && tokenName(latest) + " · "}
+        {elapsed(now, at)}
+      </span>
+      {board && (
+        <span>
+          15m · {board.tokens15m} tokens · {board.screens15m} scans ·{" "}
+          {board.eligible15m} eligible
+        </span>
+      )}
+      <span>
+        {receivedAt
+          ? "Last WebSocket message " + elapsed(now, receivedAt)
+          : "Waiting for stream"}
+      </span>
+    </div>
+  );
+}
+
+function activePool(scans: AgentScan[], now: number) {
+  const seen = new Set<string>();
+  let active: AgentScan | undefined;
+  for (const scan of scans) {
+    if (!validToken(scan) || seen.has(scan.pool)) continue;
+    seen.add(scan.pool);
+    if (scan.dex !== "pumpswap" && scan.dex !== "orca") continue;
+    if (scan.trades5m <= 0 || now - Date.parse(scan.at) > 300000) continue;
+    if (!active || scan.trades5m > active.trades5m) active = scan;
+  }
+  return active;
+}
+
 export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
   const [pinned, setPinned] = useState<Token | null>(null);
-  const [filter, setFilter] = useState<"all" | "decision" | "fill">("all");
+  const [filter, setFilter] = useState<"all" | "decision" | "fill" | "scan">(
+    "all",
+  );
+  const [followLatest, setFollowLatest] = useState(false);
+  const events = useMemo(
+    () => mergeEvents(stream.events, board?.events ?? [], 160),
+    [stream.events, board?.events],
+  );
+  const fills = useMemo(
+    () =>
+      mergeEvents(
+        stream.fills,
+        (board?.events ?? []).filter((e) => e.kind === "fill"),
+        400,
+      ),
+    [stream.fills, board?.events],
+  );
+  const scans = useMemo(
+    () => mergeEvents(stream.scans, board?.scans ?? [], 120),
+    [stream.scans, board?.scans],
+  );
+  const scanEvents = scans.map((scan): AgentEvent => ({
+    ...scan,
+    kind: "scan",
+    id: "scan." + scan.id,
+    policy: "Scanner",
+    action: scan.eligible ? "Eligible" : "Skipped",
+    net: null,
+  }));
+  const now = useLiveClock((t) => Math.floor(t / 10000) * 10000);
   const decisions = (board?.agents ?? [])
     .flatMap((book) => book.decisions)
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const assets = new Map<string, Token>();
   for (const asset of [
-    ...stream.events,
+    ...events,
     ...decisions,
+    ...scans,
     board?.latestToken,
     pinned,
   ]) {
     if (validToken(asset) && !assets.has(tokenKey(asset)))
       assets.set(tokenKey(asset), asset);
   }
-  const focused = pinned ?? assets.values().next().value;
+  const latest = events.find(validToken) ?? decisions.find(validToken);
+  const focused =
+    pinned ??
+    (followLatest ? latest : activePool(scans, now)) ??
+    latest ??
+    assets.values().next().value;
   const activity =
     filter === "fill"
-      ? stream.fills
-      : stream.events.filter((e) => filter === "all" || e.kind === filter);
+      ? fills
+      : filter === "scan"
+        ? scanEvents
+        : filter === "decision"
+          ? events.filter((e) => e.kind === "decision")
+          : mergeEvents(events, scanEvents, 160);
   function focusEvent(event: AgentEvent) {
-    onSelect(event.policy);
+    if (event.kind !== "scan") onSelect(event.policy);
     if (validToken(event)) setPinned(event);
   }
   return (
     <section className="pa-terminal" aria-label="Live paper trading terminal">
+      <ScannerStatus
+        board={board}
+        latest={scans[0]}
+        receivedAt={stream.receivedAt}
+      />
       <div className="pa-grid">
         <div className="pa-rail" aria-label="Paper trading agents">
           {profiles.map((profile) => {
             const book = board?.agents.find((b) => b.policy === profile.policy);
-            const last = stream.events.find((e) => e.policy === profile.policy);
+            const last = events.find((e) => e.policy === profile.policy);
             const asset = last ?? book?.decisions[0];
             return (
               <button
@@ -103,8 +203,16 @@ export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
                 <span className="pa-agent-last" key={last?.id ?? "idle"}>
                   {last
                     ? eventLabel(last) + " · " + tokenName(last)
-                    : "Awaiting activity"}
+                    : asset
+                      ? asset.action + " · " + tokenName(asset)
+                      : "Awaiting eligible pool"}
                 </span>
+                {book?.healthy && book.state === "RUNNING" && scans[0] && (
+                  <span className="pa-agent-scan" key={scans[0].id}>
+                    {scans[0].eligible ? "Eligible" : "Skipped"} ·{" "}
+                    {tokenName(scans[0])}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -117,10 +225,14 @@ export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
             </div>
             <select
               aria-label="Chart token and pool"
-              value={pinned ? tokenKey(pinned) : ""}
-              onChange={(e) => setPinned(assets.get(e.target.value) ?? null)}
+              value={pinned ? tokenKey(pinned) : followLatest ? "latest" : ""}
+              onChange={(e) => {
+                setFollowLatest(e.target.value === "latest");
+                setPinned(assets.get(e.target.value) ?? null);
+              }}
             >
-              <option value="">Follow latest</option>
+              <option value="">Most active · 5m</option>
+              <option value="latest">Latest agent event</option>
               {[...assets].map(([key, asset]) => (
                 <option key={key} value={key}>
                   {tokenName(asset)} · {asset.pool.slice(0, 6)}
@@ -129,11 +241,7 @@ export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
             </select>
           </div>
           {focused ? (
-            <TokenChart
-              key={tokenKey(focused)}
-              token={focused}
-              fills={stream.fills}
-            />
+            <TokenChart key={tokenKey(focused)} token={focused} fills={fills} />
           ) : (
             <div className="pa-chart-wait">
               The first screened pool will appear here.
@@ -148,14 +256,20 @@ export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
             </Badge>
           </div>
           <div className="pa-filters" aria-label="Activity filters">
-            {(["all", "decision", "fill"] as const).map((f) => (
+            {(["all", "scan", "decision", "fill"] as const).map((f) => (
               <button
                 key={f}
                 type="button"
                 aria-pressed={filter === f}
                 onClick={() => setFilter(f)}
               >
-                {f === "all" ? "All" : f === "fill" ? "Fills" : "Decisions"}
+                {f === "all"
+                  ? "All"
+                  : f === "fill"
+                    ? "Fills"
+                    : f === "scan"
+                      ? "Scans"
+                      : "Decisions"}
               </button>
             ))}
           </div>
@@ -165,7 +279,9 @@ export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
                 {stream.status === "Live"
                   ? filter === "fill"
                     ? "Waiting for a paper fill."
-                    : "Waiting for a decision."
+                    : filter === "scan"
+                      ? "Waiting for a market scan."
+                      : "Waiting for a decision."
                   : "Connecting to the agent feed…"}
               </p>
             )}
@@ -174,7 +290,7 @@ export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
                 type="button"
                 key={evt.id}
                 className="pa-event"
-                data-side={evt.kind === "fill" ? evt.action : "decision"}
+                data-side={evt.kind === "fill" ? evt.action : evt.kind}
                 onClick={() => focusEvent(evt)}
               >
                 <span>

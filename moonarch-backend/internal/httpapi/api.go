@@ -46,7 +46,7 @@ func NewWithVault(store workspace.Store, key string, auth GoogleAuth, vault *exe
 	app.Get("/v1/paper-agents", func(c fiber.Ctx) error {
 		ctx, cancel := context.WithTimeout(c.Context(), 4*time.Second)
 		defer cancel()
-		board, err := store.AgentBoard(ctx)
+		board, err := store.ReadAgentBoard(ctx, c.Query("scans") == "1")
 		if err != nil {
 			return unavailable(c)
 		}

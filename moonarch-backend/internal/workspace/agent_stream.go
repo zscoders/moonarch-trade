@@ -15,12 +15,13 @@ import (
 
 // Each engine serializes its own writes. Independent watermarks prevent a slower
 // transaction on one book from being skipped when another book commits first.
-type AgentCursor [10]int64 // decision screen and reconciled event for each book in mode order
+type AgentCursor [11]int64 // five decision/fill pairs, then the shared scanner
 
 func ParseAgentCursor(s string) (AgentCursor, error) {
 	var c AgentCursor
 	parts := strings.Split(s, ".")
-	if len(parts) != len(c) || len(s) > 200 {
+	// Existing clients resume with ten book watermarks and no scanner cursor.
+	if (len(parts) != len(c) && len(parts) != 10) || len(s) > 220 {
 		return c, ErrCursor
 	}
 	for i, p := range parts {

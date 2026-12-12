@@ -1,4 +1,4 @@
-import type { Token } from "./use-agent-stream";
+import type { Token, AgentScan, AgentEvent } from "./use-agent-stream";
 
 export const descriptions: Record<string, string> = {
   "AR-Blitz/1":
@@ -50,6 +50,11 @@ export type Book = {
   hourTrends: { trend: string; closed: number; wins: number; net: number }[];
 };
 export type Board = {
+  scans?: AgentScan[];
+  events?: AgentEvent[];
+  screens15m: number;
+  tokens15m: number;
+  eligible15m: number;
   latestToken: Token | null;
   startedAt: string;
   checkedAt: string | null;

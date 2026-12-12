@@ -446,10 +446,12 @@ func TestMomentumWorkerSharesPoolClaimAndPreservesRotation(t *testing.T) {
  FROM (VALUES ('quiet',-2),('rising',8)) x(symbol,pct)`)
 	check(err)
 	read := captureFunc(func(c shield.Candidate) shield.Evidence { return shield.Evidence{DecisionAt: time.Now().UTC()} })
+	_, err = s.DB.ExecContext(ctx, "UPDATE paper_engine SET state='PAUSED' WHERE mode IN "+agentModes)
+	check(err)
 	if worked, err := s.screenNext(ctx, read, momentumScan); err != nil || worked {
-		t.Fatalf("no active AR-S2 slot: worked=%v error=%v", worked, err)
+		t.Fatalf("no active slot: worked=%v error=%v", worked, err)
 	}
-	_, err = s.DB.ExecContext(ctx, `UPDATE paper_engine SET state='RUNNING',strategy=$1 WHERE mode='PAPER'`, paper.CandidatePolicy)
+	_, err = s.DB.ExecContext(ctx, "UPDATE paper_engine SET state='RUNNING' WHERE mode='PAPER_BLITZ'")
 	check(err)
 	started := make(chan string, 1)
 	release := make(chan struct{})

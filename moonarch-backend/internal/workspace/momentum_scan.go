@@ -41,7 +41,8 @@ WHERE e.payload->>'dexId' IN ('pumpswap','orca') AND e.payload#>>'{baseToken,add
  AND (checked.observed_at IS NULL OR checked.observed_at<now()-interval '60 seconds')
  AND NOT EXISTS(` + recentScreenRateLimit + `)
  AND (EXISTS(SELECT 1 FROM paper_engine pe JOIN paper_capacity cap USING(session_id)
-             WHERE pe.mode='PAPER' AND pe.state='RUNNING' AND pe.fault='' AND pe.strategy=$1
+             WHERE ((pe.mode='PAPER' AND pe.strategy=$1) OR pe.mode IN ` + agentModes + `)
+             AND pe.state='RUNNING' AND pe.fault=''
              AND cap.slots=0 AND cap.next_entry>0 AND cap.equity IS NOT NULL)
       OR EXISTS(SELECT 1 FROM wallet_trade_plans w WHERE w.enabled AND w.strategy=$1
          AND NOT EXISTS(SELECT 1 FROM phantom_swaps b WHERE b.wallet=w.wallet AND

@@ -2,6 +2,31 @@
   container-type: inline-size;
   min-width: 0;
 }
+.pa-scanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  margin-bottom: 10px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pa-scanner b {
+  color: var(--foreground);
+  margin-right: 5px;
+}
+.pa-agent-scan {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.68rem;
+  color: var(--muted);
+}
+.pa-scanner span {
+  overflow-wrap: anywhere;
+}
 .pa-grid {
   display: grid;
   grid-template-columns: minmax(168px, 0.54fr) minmax(270px, 1.72fr) minmax(
@@ -171,6 +196,7 @@
 }
 .pa-chart-foot {
   padding: 7px 12px;
+  flex-wrap: wrap;
   border-top: 1px solid var(--line);
 }
 .pa-tape {
@@ -182,6 +208,7 @@
 }
 .pa-filters {
   display: flex;
+  flex-wrap: wrap;
   gap: 3px;
   border-bottom: 1px solid var(--line);
   padding: 6px 9px;
@@ -252,7 +279,8 @@
   .pa-event {
     animation: pa-arrive 0.28s ease-out;
   }
-  .pa-agent-last {
+  .pa-agent-last,
+  .pa-agent-scan {
     animation: pa-tick 0.6s ease-out;
   }
   @keyframes pa-arrive {

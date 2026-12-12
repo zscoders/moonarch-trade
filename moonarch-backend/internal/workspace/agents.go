@@ -38,7 +38,7 @@ func (s Store) AgentSimulators(ctx context.Context) ([]Simulator, error) {
 }
 
 func (s Store) RunAgentEntries(ctx context.Context, q Quoter) {
-	worker(ctx, time.Second, "agent entries", func(tick context.Context) error { return s.agentEntry(tick, q) })
+	worker(ctx, 500*time.Millisecond, "agent entries", func(tick context.Context) error { return s.agentEntry(tick, q) })
 }
 
 // One cursor and one pair of quote-only requests for all five accounts. Commit the
@@ -117,7 +117,15 @@ func (s Store) agentEntry(ctx context.Context, q Quoter) error {
 	}
 	var buy, sell shield.Quote
 	quoteIssue := "QUOTE_NOT_REQUESTED"
-	if wants {
+	// Reuse both legs of the verified one-USDC screen only while they meet
+	// the stricter agent limits. Recheck freshness after locking the books.
+	if wants && d.Evidence.ReverseAtMinimum {
+		b, r := d.Evidence.Quotes[0], d.Evidence.Quotes[1]
+		if _, ok := paper.SizedEntryQuotes(b, r, mint, paper.Notional, time.Now()); ok {
+			buy, sell, quoteIssue = b, r, ""
+		}
+	}
+	if wants && quoteIssue != "" {
 		quoteIssue = ""
 		buy, err = q.PaperQuote(ctx, shield.USDC, mint, "1000000")
 		if err != nil {

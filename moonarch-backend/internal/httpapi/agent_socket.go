@@ -59,19 +59,25 @@ func agentSocket(store workspace.Store, login GoogleAuth) fiber.Handler {
 					recheck = time.Now().Add(15 * time.Second)
 				}
 				events, next, more, err := store.AgentEvents(query, cursor, initial)
+				if err != nil {
+					cancel()
+					return
+				}
+				scans, through, moreScans, err := store.AgentScans(query, cursor[10], initial || cursor[10] == 0)
 				cancel()
 				if err != nil {
 					return
 				}
-				if initial || len(events) > 0 || time.Now().After(heartbeat) {
+				next[10] = through
+				if initial || len(events) > 0 || len(scans) > 0 || time.Now().After(heartbeat) {
 					_ = conn.SetWriteDeadline(time.Now().Add(3 * time.Second))
-					if err := conn.WriteJSON(fiber.Map{"type": "paper.agents", "initial": initial, "cursor": next.String(), "events": events}); err != nil {
+					if err := conn.WriteJSON(fiber.Map{"type": "paper.agents", "initial": initial, "cursor": next.String(), "events": events, "scans": scans}); err != nil {
 						return
 					}
 					heartbeat = time.Now().Add(10 * time.Second)
 				}
 				cursor, initial = next, false
-				if more {
+				if more || moreScans {
 					continue
 				}
 				select {

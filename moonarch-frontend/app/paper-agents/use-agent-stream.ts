@@ -3,19 +3,27 @@
 import { useEffect, useState } from "react";
 
 export type Token = { mint: string; pool: string; symbol: string };
+export type AgentScan = Token & {
+  id: string;
+  at: string;
+  dex: string;
+  eligible: boolean;
+  reason: string;
+  trades5m: number;
+};
 export type AgentEvent = Token & {
   id: string;
   policy: string;
-  kind: "decision" | "fill";
+  kind: "decision" | "fill" | "scan";
   action: string;
   reason: string;
   at: string;
   net: number | null;
 };
 
-function mergeEvents(
-  previous: AgentEvent[],
-  incoming: AgentEvent[],
+export function mergeEvents<T extends { id: string; at: string }>(
+  previous: T[],
+  incoming: T[],
   limit: number,
 ) {
   const events = new Map(previous.map((event) => [event.id, event]));
@@ -30,6 +38,8 @@ function mergeEvents(
 export function useAgentStream() {
   const [events, setEvents] = useState<AgentEvent[]>([]);
   const [fills, setFills] = useState<AgentEvent[]>([]);
+  const [scans, setScans] = useState<AgentScan[]>([]);
+  const [receivedAt, setReceivedAt] = useState(0);
   const [status, setStatus] = useState<"Connecting" | "Live" | "Reconnecting">(
     "Connecting",
   );
@@ -61,6 +71,11 @@ export function useAgentStream() {
           )
             throw Error();
           const incoming: AgentEvent[] = data.events;
+          if (Array.isArray(data.scans) && data.scans.length)
+            setScans((previous) =>
+              mergeEvents(previous, data.scans as AgentScan[], 120),
+            );
+          setReceivedAt(Date.now());
           if (incoming.length) {
             setEvents((previous) => mergeEvents(previous, incoming, 160));
             const receipts = incoming.filter((event) => event.kind === "fill");
@@ -92,5 +107,5 @@ export function useAgentStream() {
       socket.close();
     };
   }, []);
-  return { events, fills, status };
+  return { events, fills, scans, status, receivedAt };
 }

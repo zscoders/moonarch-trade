@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"moonarch-backend/internal/paper"
 	"moonarch-backend/internal/shield"
@@ -94,7 +95,7 @@ func TestAgentDeskComparison(t *testing.T) {
 		return
 	}
 	b := desk()
-	if b.LatestScreenAt == nil || b.Evaluated != 1 || q.calls.Load() != 2 {
+	if b.LatestScreenAt == nil || b.Evaluated != 1 || q.calls.Load() != 0 {
 		t.Fatalf("screens %d, quotes %d", b.Evaluated, q.calls.Load())
 	}
 	for _, v := range b.Agents {
@@ -134,7 +135,7 @@ func TestAgentDeskComparison(t *testing.T) {
 	sims, err = s.AgentSimulators(ctx)
 	check(err)
 	check(s.agentEntry(ctx, q))
-	if q.calls.Load() != 2 || desk().Evaluated != 1 {
+	if q.calls.Load() != 0 || desk().Evaluated != 1 {
 		t.Fatal("replayed entry")
 	}
 	for _, sim := range sims {
@@ -210,11 +211,46 @@ func TestAgentDeskComparison(t *testing.T) {
 		}
 	}
 	ev.Pair.PriceChange["h1"] = -2
+	// A 70 bps probe is eligible for sampling but above the 50 bps entry
+	// limit. The agents must ask for a new pair before accepting a trade.
+	impact := 0.7
+	ev.Quotes[0].Order.PriceImpact = &impact
 	next()
 	check(s.agentEntry(ctx, q))
+	if q.calls.Load() != 2 {
+		t.Fatalf("expected one fresh round trip, got %d requests", q.calls.Load())
+	}
 	for _, v := range desk().Agents {
 		if (v.Policy == paper.Sage && v.Open != 1) || (v.Policy == paper.Blitz && (v.Open != 0 || v.State != "PAUSED")) || (v.Policy == paper.Ghost && v.Open != 0) {
 			t.Fatal(v)
 		}
+	}
+}
+
+func TestAgentScansIncludeSkippedPoolsAndResume(t *testing.T) {
+	ctx, open := testSchema(t)
+	s := Store{open()}
+	defer s.DB.Close()
+	id := SeedPaperCandidate(t, s, ctx)
+	board, err := s.ReadAgentBoard(ctx, true)
+	if err != nil || len(board.Scans) != 7 || board.Scans[0].ID != fmt.Sprint(id) || board.Tokens15m != 1 {
+		t.Fatalf("initial scans %d tokens %d err %v", len(board.Scans), board.Tokens15m, err)
+	}
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible,preflight_reason)
+	SELECT discovery,id,mint,rule_version,now(),evidence,report,false,'LOW_LIQUIDITY' FROM token_security_snapshots WHERE id=$1`, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scans, through, more, err := s.AgentScans(ctx, id, false)
+	if err != nil || len(scans) != 1 || scans[0].Reason != "LOW_LIQUIDITY" || scans[0].Eligible || through <= id || more {
+		t.Fatal(scans, through, more, err)
+	}
+	scans, _, _, err = s.AgentScans(ctx, through, false)
+	if err != nil || len(scans) != 0 {
+		t.Fatal("replayed scanner event", scans, err)
+	}
+	cursor, err := ParseAgentCursor("1.2.3.4.5.6.7.8.9.10")
+	if err != nil || cursor[9] != 10 || cursor[10] != 0 {
+		t.Fatal("legacy cursor", cursor, err)
 	}
 }

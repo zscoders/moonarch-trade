@@ -12,6 +12,11 @@ type AgentBoard struct {
 	CheckedAt      *time.Time      `json:"checkedAt"`
 	LatestScreenAt *time.Time      `json:"latestScreenAt"`
 	LatestToken    json.RawMessage `json:"latestToken"`
+	Scans          []AgentScan     `json:"scans,omitempty"`
+	Events         []AgentEvent    `json:"events,omitempty"`
+	Screens15m     int             `json:"screens15m"`
+	Tokens15m      int             `json:"tokens15m"`
+	Eligible15m    int             `json:"eligible15m"`
 	Evaluated      int64           `json:"evaluated"`
 	Agents         []AgentBook     `json:"agents"`
 }
@@ -38,12 +43,33 @@ type AgentBook struct {
 }
 
 func (s Store) AgentBoard(ctx context.Context) (AgentBoard, error) {
+	return s.ReadAgentBoard(ctx, false)
+}
+
+func (s Store) ReadAgentBoard(ctx context.Context, includeScans bool) (AgentBoard, error) {
 	var a AgentBoard
+	if includeScans {
+		events, _, _, err := s.AgentEvents(ctx, AgentCursor{}, true)
+		if err != nil {
+			return a, err
+		}
+		a.Events = events
+	}
 	tx, err := s.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return a, err
 	}
 	defer tx.Rollback()
+	if includeScans {
+		a.Scans, _, _, err = agentScans(ctx, tx, 0, true)
+		if err != nil {
+			return a, err
+		}
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT count(*),count(DISTINCT mint),count(*) FILTER(WHERE sample_eligible)
+ FROM token_security_snapshots WHERE observed_at BETWEEN now()-interval '15 minutes' AND now()`).Scan(&a.Screens15m, &a.Tokens15m, &a.Eligible15m); err != nil {
+		return a, err
+	}
 	if err = tx.QueryRowContext(ctx, `SELECT started_at,checked_at,evaluated,t.observed_at,
  coalesce(t.token,'null'::jsonb) FROM paper_agent_desk LEFT JOIN LATERAL
  (SELECT observed_at,jsonb_build_object('mint',mint,'pool',report->>'pool','symbol',report->>'symbol') token

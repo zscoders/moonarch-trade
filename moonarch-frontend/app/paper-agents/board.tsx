@@ -18,21 +18,22 @@ export function PaperAgents() {
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
+  const fallback = stream.status === "Reconnecting";
   useEffect(() => {
     const c = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     async function read() {
       try {
-        const r = await fetch("/api/paper-agents", { signal: c.signal, cache: "no-store" });
+        const r = await fetch(fallback ? "/api/paper-agents?scans=1" : "/api/paper-agents", { signal: AbortSignal.any([c.signal, AbortSignal.timeout(8000)]), cache: "no-store" });
         if (!r.ok) throw Error();
         const b: Board = await r.json();
         if (!c.signal.aborted) { setBoard(b); setError(false); }
       } catch { if (!c.signal.aborted) setError(true); }
-      finally { if (!c.signal.aborted) timer = setTimeout(read, 10000); }
+      finally { if (!c.signal.aborted) timer = setTimeout(read, fallback ? 5000 : 10000); }
     }
     void read();
     return () => { c.abort(); clearTimeout(timer); };
-  }, [refresh]);
+  }, [refresh, fallback]);
   // Refresh account totals once per burst of committed receipts.
   const lastFill = stream.fills[0]?.id;
   useEffect(() => {
