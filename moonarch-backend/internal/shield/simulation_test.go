@@ -22,3 +22,19 @@ func TestSimulationIssueMatchesPaperGate(t *testing.T) {
 	r.Gates[len(r.Gates)-1] = Gate{}
 	check("SECURITY_GATE")
 }
+
+func TestBlitzRequoteRequiresIntactSecurityGates(t *testing.T) {
+	c, e := fixture()
+	e.Quotes = nil
+	r := Evaluate(c, e)
+	if !BlitzRequoteAllowed(r, "RATE_LIMITED") || BlitzRequoteAllowed(r, "") || BlitzRequoteAllowed(r, "NO_ROUTE") || SimulationScreen(r) {
+		t.Fatal(r.Gates)
+	}
+	for _, code := range []string{"TOP10_CONCENTRATION", "REDEEMABLE_LP", "MINT_AUTHORITY", "NO_ROUTE", "QUOTE_MISMATCH", "IMPACT_UNKNOWN", "QUOTE_STALE"} {
+		blocked := r
+		blocked.Gates = append(append([]Gate{}, r.Gates...), Gate{Code: code, Status: "RISK"})
+		if BlitzRequoteAllowed(blocked, "RATE_LIMITED") {
+			t.Fatal("accepted", code)
+		}
+	}
+}

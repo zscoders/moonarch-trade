@@ -215,7 +215,23 @@ func MomentumEntryQuotes(b, s shield.Quote, mint string, cost int64, now time.Ti
 }
 
 func SampleReady(r shield.Report, e shield.Evidence, now time.Time) bool {
-	if !shield.SimulationScreen(r) || !InMarketCapRange(e.Pair.MarketCap) || e.Issues["dex"] != "" ||
+	return shield.SimulationScreen(r) && sampleMarketReady(r, e, now)
+}
+
+// BlitzRequoteReady keeps early pools on the original momentum and cost gates.
+// A complete probe must still be linked. Only throttling can explain a missing leg.
+func BlitzRequoteReady(r shield.Report, e shield.Evidence, now time.Time) bool {
+	if EarlyPool(e) || !sampleMarketReady(r, e, now) || !shield.BlitzRequoteAllowed(r, e.Issues["quotes"]) {
+		return false
+	}
+	if e.Issues["quotes"] == "RATE_LIMITED" {
+		return len(e.Quotes) < 2
+	}
+	return len(e.Quotes) == 2 && SampleSignal(e) != "" && e.Quotes[1].Parent == SampleSignal(e)
+}
+
+func sampleMarketReady(r shield.Report, e shield.Evidence, now time.Time) bool {
+	if !InMarketCapRange(e.Pair.MarketCap) || e.Issues["dex"] != "" ||
 		!Fresh(e.DecisionAt, now, 90*time.Second) || !Fresh(e.PairAt, now, 90*time.Second) ||
 		!Fresh(e.ChainAt, now, 90*time.Second) || e.Pair.PairCreatedAt <= 0 {
 		return false

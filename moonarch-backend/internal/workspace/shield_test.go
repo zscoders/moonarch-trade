@@ -446,7 +446,7 @@ func TestMomentumWorkerSharesPoolClaimAndPreservesRotation(t *testing.T) {
  FROM (VALUES ('quiet',-2),('rising',8)) x(symbol,pct)`)
 	check(err)
 	read := captureFunc(func(c shield.Candidate) shield.Evidence { return shield.Evidence{DecisionAt: time.Now().UTC()} })
-	_, err = s.DB.ExecContext(ctx, "UPDATE paper_engine SET state='PAUSED' WHERE mode IN "+agentModes)
+	_, err = s.DB.ExecContext(ctx, "UPDATE paper_engine SET state='PAUSED' WHERE mode='PAPER_BLITZ_24H' OR mode IN "+agentModes)
 	check(err)
 	if worked, err := s.screenNext(ctx, read, momentumScan); err != nil || worked {
 		t.Fatalf("no active slot: worked=%v error=%v", worked, err)
@@ -643,4 +643,41 @@ func TestQueuePrioritizesRecentSupportedPoolsAndReportsPreflight(t *testing.T) {
 			t.Fatalf("missing preflight reason: %+v", r)
 		}
 	}
+}
+
+func TestBlitz24MomentumScanUsesEitherSignalUntilExpiry(t *testing.T) {
+	ctx, open := testSchema(t)
+	s := Store{DB: open()}
+	defer s.DB.Close()
+	exec := func(query string) {
+		t.Helper()
+		if _, err := s.DB.ExecContext(ctx, query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec("UPDATE paper_engine SET state='PAUSED' WHERE mode IN " + agentModes)
+	exec("UPDATE paper_engine SET state='RUNNING' WHERE mode='PAPER_BLITZ_24H'")
+	exec(`INSERT INTO market_events(source,event_key,kind,observed_at,payload)
+ SELECT 'discovery',symbol,'pool.discovered',now(),jsonb_build_object('chainId','solana','dexId','pumpswap',
+ 'baseToken',jsonb_build_object('symbol',symbol,'address',symbol),'marketCap',350000,
+ 'priceChange',jsonb_build_object('m5',pct),'txns',jsonb_build_object('m5',jsonb_build_object('buys',buys,'sells',5)))
+ FROM (VALUES ('expired',-2,10),('pressure',-2,8),('rising',8,1),('quiet',-2,1)) x(symbol,pct,buys)`)
+	scan := func(want string) {
+		t.Helper()
+		var got string
+		ok, err := s.screenNext(ctx, captureFunc(func(c shield.Candidate) shield.Evidence {
+			got = c.Pair.BaseToken.Symbol
+			return shield.Evidence{DecisionAt: time.Now().UTC(), Issues: map[string]string{"quotes": "RATE_LIMITED"}}
+		}), momentumScan)
+		if err != nil || ok != (want != "") || got != want {
+			t.Fatalf("wanted %q got %q: %v", want, got, err)
+		}
+	}
+	exec("UPDATE jupiter_budget SET retry_at=now()+interval '10 seconds'")
+	scan("")
+	exec("UPDATE jupiter_budget SET retry_at=now()")
+	scan("rising")
+	scan("pressure")
+	exec("UPDATE paper_agent_v2 SET started_at=now()-interval '25 hours' WHERE session_id IN (SELECT session_id FROM paper_engine WHERE mode='PAPER_BLITZ_24H')")
+	scan("")
 }

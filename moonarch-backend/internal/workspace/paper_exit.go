@@ -342,11 +342,12 @@ func exitMarket(ctx context.Context, tx *sql.Tx, e engineRow, p exposure, wantMo
 	}
 	var report, raw, pairAt []byte
 	var issue string
-	var reserveWarning bool
-	err := tx.QueryRowContext(ctx, `SELECT reserve_warning($3,$4) IS NOT NULL,report,CASE WHEN $2 THEN evidence->'pair' END,
+	var reserveWarning, entryScreen bool
+	var quoteIssue string
+	err := tx.QueryRowContext(ctx, `SELECT reserve_warning($3,$4) IS NOT NULL,id=$3,coalesce(evidence#>>'{issues,quotes}',''),report,CASE WHEN $2 THEN evidence->'pair' END,
  CASE WHEN $2 THEN evidence->'pairAt' END,
  CASE WHEN $2 THEN coalesce(evidence#>>'{issues,dex}','') ELSE '' END
- FROM token_security_snapshots WHERE discovery=$1 ORDER BY id DESC LIMIT 1`, p.Discovery, wantMomentum, p.Screen, now).Scan(&reserveWarning, &report, &raw, &pairAt, &issue)
+ FROM token_security_snapshots WHERE discovery=$1 ORDER BY id DESC LIMIT 1`, p.Discovery, wantMomentum, p.Screen, now).Scan(&reserveWarning, &entryScreen, &quoteIssue, &report, &raw, &pairAt, &issue)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "SECURITY_GATE", false, nil
 	}
@@ -367,6 +368,11 @@ func exitMarket(ctx context.Context, tx *sql.Tx, e engineRow, p exposure, wantMo
 			return "", false, err
 		}
 		allowed = shield.SimulationScreen(current)
+		// The entry already replaced this specific probe with a validated
+		// full-size pair. A later screen must pass the normal exit checks.
+		if !allowed && entryScreen && p.Profile == exitBlitz24Profile {
+			allowed = shield.BlitzRequoteAllowed(current, quoteIssue)
+		}
 	}
 	if !allowed || r.Mint != p.Mint {
 		return "SECURITY_GATE", false, nil

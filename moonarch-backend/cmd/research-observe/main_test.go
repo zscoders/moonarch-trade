@@ -47,7 +47,7 @@ func TestRateLimitResetAndRetry(t *testing.T) {
 		h.Set("X-RateLimit-Remaining", c.remaining)
 		h.Set("X-RateLimit-Reset", c.reset)
 		h.Set("Retry-After", c.retry)
-		if got := retryAt(h, c.status, now); !got.Equal(c.want) {
+		if got := market.JupiterRetryAt(h, c.status, now, time.Minute); !got.Equal(c.want) {
 			t.Errorf("%+v: got %v", c, got)
 		}
 	}

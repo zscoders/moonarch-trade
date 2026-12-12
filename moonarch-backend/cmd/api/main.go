@@ -207,6 +207,16 @@ func run() error {
 		ai := workspace.NewAIIntegration(store, key)
 		workers.Go(func() { ai.Run(ctx) })
 	}
+	// Keep quota claims independent from connections held by screen workers.
+	quotaDB, err := sql.Open("pgx", url)
+	if err != nil {
+		return err
+	}
+	defer quotaDB.Close()
+	quotaDB.SetMaxOpenConns(2)
+	paperJupiter := jupiter
+	paperJupiter.Client = &http.Client{Timeout: client.Timeout, CheckRedirect: client.CheckRedirect, Transport: market.JupiterTransport{DB: quotaDB}}
+
 	var engines []workspace.Simulator
 	for _, mode := range []string{"PAPER", "SHADOW"} {
 		session, err := store.Session(ctx, mode)
@@ -236,28 +246,28 @@ func run() error {
 		if err := agent.AuditPaper(ctx, true); err != nil {
 			return err
 		}
-		workers.Go(func() { agent.RunExits(ctx, jupiter) })
+		workers.Go(func() { agent.RunExits(ctx, paperJupiter) })
 		workers.Go(func() { agent.Watch(ctx) })
 	}
-	workers.Go(func() { workspace.RunAgentEntries(ctx, agents, jupiter) })
+	workers.Go(func() { workspace.RunAgentEntries(ctx, agents, paperJupiter) })
 	for _, engine := range engines {
-		workers.Go(func() { engine.RunExits(ctx, jupiter) })
+		workers.Go(func() { engine.RunExits(ctx, paperJupiter) })
 		workers.Go(func() { engine.Watch(ctx) })
-		workers.Go(func() { engine.RunEntries(ctx, jupiter) })
+		workers.Go(func() { engine.RunEntries(ctx, paperJupiter) })
 	}
 	shieldRPC, err := market.NewSolana(client, os.Getenv("MOONARCH_SOLANA_RPC_URL"))
 	if err != nil {
 		return err
 	}
 	workers.Go(func() {
-		store.Screen(ctx, market.Screener{Solana: shieldRPC, Jupiter: jupiter, HeliusKey: os.Getenv("HELIUS_API_KEY"), KnownHolders: store.KnownHolderAccounts}, screenInterval, queueWorkers)
+		store.Screen(ctx, market.Screener{Solana: shieldRPC, Jupiter: paperJupiter, HeliusKey: os.Getenv("HELIUS_API_KEY"), KnownHolders: store.KnownHolderAccounts}, screenInterval, queueWorkers)
 	})
 	workers.Go(func() { solana.Listen(ctx, wake) })
 	for _, source := range []market.Source{
 		{Name: "dex", Interval: 5 * time.Second, Read: reader.SnapshotBatch},
-		{Name: "discovery", Interval: 15 * time.Second, Read: jupiter.Discover},
+		{Name: "discovery", Interval: 15 * time.Second, Read: paperJupiter.Discover},
 		{Name: "solana", Interval: 12 * time.Second, Wake: wake, Read: solana.Read},
-		{Name: "jupiter", Interval: 30 * time.Second, Read: jupiter.Read},
+		{Name: "jupiter", Interval: 30 * time.Second, Read: paperJupiter.Read},
 	} {
 		workers.Go(func() { store.Poll(ctx, source) })
 	}

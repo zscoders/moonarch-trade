@@ -9,9 +9,23 @@ func SimulationScreen(r Report) bool {
 // SimulationIssue reports the first blocking check under the same rules used
 // for paper entry and exit. An empty string means the screen passed.
 func SimulationIssue(r Report) string {
+	return simulationIssue(r, false, false)
+}
+
+// BlitzRequoteAllowed permits a new, sized paper probe only. It cannot
+// authorize a fill or change the archived one-USDC verdict.
+func BlitzRequoteAllowed(r Report, quoteIssue string) bool {
+	if quoteIssue != "" && quoteIssue != "RATE_LIMITED" {
+		return false
+	}
+	return simulationIssue(r, true, quoteIssue == "RATE_LIMITED") == ""
+}
+
+func simulationIssue(r Report, requote, limited bool) string {
 	if !SupportsVersion(r.RuleVersion) || len(r.Gates) == 0 {
 		return "SCREEN_UNVERIFIED"
 	}
+	deferred := false
 	mint, pool, depth := false, false, false
 	for _, g := range r.Gates {
 		if g.Status == "PASS" {
@@ -24,6 +38,13 @@ func SimulationIssue(r Report) string {
 				depth = true
 			}
 			continue
+		}
+		if requote && g.Group == "Sellability" {
+			if (limited && g.Code == "QUOTE_UNKNOWN" && g.Status == "UNKNOWN") ||
+				(!limited && (g.Code == "PRICE_IMPACT" || g.Code == "ROUND_TRIP_COST") && g.Status == "RISK") {
+				deferred = true
+				continue
+			}
 		}
 		switch g.Code {
 		case "ACTIVITY_UNKNOWN", "ACTIVITY_UNRESOLVED", "HOLDER_COVERAGE", "CREATOR_UNKNOWN",
@@ -52,9 +73,13 @@ func SimulationIssue(r Report) string {
 		return "POOL_UNVERIFIED"
 	case !depth:
 		return "DEPTH_UNVERIFIED"
-	case !hasImpact || !(impact >= 0 && impact <= SimulationImpactBps):
+	case requote && !deferred:
+		return "PROBE_NOT_DEFERRED"
+	case limited && deferred:
+		return ""
+	case !hasImpact || !(impact >= 0 && (deferred || impact <= SimulationImpactBps)):
 		return "PRICE_IMPACT"
-	case !hasCost || !(cost <= 150):
+	case !hasCost || (!deferred && !(cost <= 150)):
 		return "ROUND_TRIP_COST"
 	}
 	return ""

@@ -225,3 +225,14 @@ func TestCapturePreflightAvoidsUnusableProviderRequests(t *testing.T) {
 		})
 	}
 }
+
+func TestScreenSkipsOnlyDefinitiveBlockersBeforeQuotes(t *testing.T) {
+	for _, code := range []string{"MINT_AUTHORITY", "REDEEMABLE_LP", "POOL_VARIANT", "TOP10_CONCENTRATION"} {
+		if !blockedBeforeQuotes(shield.Report{Gates: []shield.Gate{{Code: code}}}) {
+			t.Fatal("spent quota on", code)
+		}
+	}
+	if blockedBeforeQuotes(shield.Report{Gates: []shield.Gate{{Code: "QUOTE_UNKNOWN"}, {Code: "LOW_ORGANIC_BUYS"}, {Code: "HOLDER_COVERAGE"}}}) {
+		t.Fatal("skipped candidate")
+	}
+}

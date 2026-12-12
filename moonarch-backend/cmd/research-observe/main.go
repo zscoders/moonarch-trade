@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -38,33 +37,11 @@ func (s slot) contains(at time.Time) bool {
 // start-to-start interval when the server advertises exhaustion.
 type budget struct{ resume, lastStart time.Time }
 
-func retryAt(h http.Header, status int, now time.Time) time.Time {
-	if status != http.StatusTooManyRequests && h.Get("X-RateLimit-Remaining") != "0" {
-		return time.Time{}
-	}
-	var resume time.Time
-	if reset, err := strconv.ParseInt(h.Get("X-RateLimit-Reset"), 10, 64); err == nil {
-		resume = time.Unix(reset, 0)
-	}
-	value := h.Get("Retry-After")
-	if n, err := strconv.Atoi(value); err == nil && n >= 0 && n <= 86400 {
-		if t := now.Add(time.Duration(n) * time.Second); t.After(resume) {
-			resume = t
-		}
-	} else if t, err := http.ParseTime(value); err == nil && t.After(resume) {
-		resume = t
-	}
-	if !resume.After(now) && status == http.StatusTooManyRequests {
-		return now.Add(time.Minute)
-	}
-	return resume
-}
-
 func (b *budget) RoundTrip(r *http.Request) (*http.Response, error) {
 	b.lastStart = time.Now()
 	res, err := http.DefaultTransport.RoundTrip(r)
 	if err == nil {
-		b.resume = retryAt(res.Header, res.StatusCode, time.Now())
+		b.resume = market.JupiterRetryAt(res.Header, res.StatusCode, time.Now(), time.Minute)
 	}
 	return res, err
 }
@@ -188,10 +165,10 @@ func main() {
 		panic(err)
 	}
 	defer db.Close()
-	db.SetMaxOpenConns(1)
+	db.SetMaxOpenConns(2) // one pinned leader, one short-lived quota claim
 	db.SetMaxIdleConns(0)
 	b := &budget{lastStart: time.Now()}
-	j := market.Jupiter{Client: &http.Client{Transport: b, Timeout: 2 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}, APIKey: os.Getenv("JUPITER_API_KEY")}
+	j := market.Jupiter{Client: &http.Client{Transport: market.JupiterTransport{DB: db, Base: b, Background: true}, Timeout: 2 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}, APIKey: os.Getenv("JUPITER_API_KEY")}
 	for ctx.Err() == nil {
 		conn, err := db.Conn(ctx)
 		if err == nil {

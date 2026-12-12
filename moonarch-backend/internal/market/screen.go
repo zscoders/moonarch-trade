@@ -91,6 +91,12 @@ func (s Screener) Capture(ctx context.Context, c shield.Candidate) shield.Eviden
 		}
 	}
 	record("flow", flowErr)
+	// Preserve a replayable full security report, but don't spend two quote
+	// requests when the chain evidence already disqualifies this snapshot.
+	e.DecisionAt = time.Now().UTC()
+	if blockedBeforeQuotes(shield.Evaluate(c, e)) {
+		return e
+	}
 	e.ReverseAtMinimum = true
 	quotes, attempts, err := s.Jupiter.roundTrip(ctx, mint, e.ReverseAtMinimum)
 	e.JupiterResponses = attempts
@@ -405,4 +411,15 @@ func (s *Solana) lastTrace(ctx context.Context, ep, pool string) (*shield.Trace,
 		return &t, nil
 	}
 	return nil, Issue("NO_RECENT_TRANSACTION")
+}
+
+func blockedBeforeQuotes(r shield.Report) bool {
+	for _, g := range r.Gates {
+		switch g.Code {
+		case "POOL_VARIANT", "REDEEMABLE_LP", "POOL_PROGRAM", "POOL_IDENTITY", "MINT_AUTHORITY", "FREEZE_AUTHORITY",
+			"TOP10_CONCENTRATION", "CREATOR_CONCENTRATION", "PARTIAL_DELEGATION":
+			return true
+		}
+	}
+	return false
 }

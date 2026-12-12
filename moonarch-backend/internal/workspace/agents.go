@@ -82,7 +82,7 @@ type roundTrip struct {
 	issue     string
 }
 
-func (a *agentQuotes) pair(ctx context.Context, id int64, d SecurityDetail, size int64) roundTrip {
+func (a *agentQuotes) pair(ctx context.Context, id int64, d SecurityDetail, size int64, retry bool) roundTrip {
 	mint := d.Report.Mint
 	key := [2]int64{id, size}
 	amount := strconv.FormatInt(size, 10)
@@ -92,7 +92,7 @@ func (a *agentQuotes) pair(ctx context.Context, id int64, d SecurityDetail, size
 			return roundTrip{b, r, ""}
 		}
 	}
-	fetch := sync.OnceValue(func() roundTrip {
+	once := func() roundTrip {
 		b, err := a.q.PaperQuote(ctx, shield.USDC, mint, amount)
 		if err != nil {
 			return roundTrip{issue: "BUY_" + market.IssueCode(err)}
@@ -107,6 +107,15 @@ func (a *agentQuotes) pair(ctx context.Context, id int64, d SecurityDetail, size
 		}
 		sell.Parent = b.Order.RequestID
 		return roundTrip{b, sell, ""}
+	}
+	fetch := sync.OnceValue(func() roundTrip {
+		result := once()
+		// The transport enforces Jupiter's shared cooldown. On a failed reverse
+		// start a new pair so the original buy cannot age into a fill.
+		if retry && ctx.Err() == nil && (result.issue == "BUY_RATE_LIMITED" || result.issue == "REVERSE_RATE_LIMITED") {
+			return once()
+		}
+		return result
 	})
 	f, loaded := a.cache.LoadOrStore(key, fetch)
 	if !loaded {
@@ -147,11 +156,20 @@ func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
 	}
 	decision := paper.AgentDecision(policy, d.Report, d.Evidence, trending)
 	qualified := decision.Reason == "QUALIFIED"
-	issue := agentScreenIssue(d, mint, time.Now())
+	now := time.Now()
+	issue := agentScreenIssue(d, mint, now)
+	requote := false
 	size := paper.Notional
 	profile := "micro/1"
 	if policy == paper.Blitz24 {
 		profile = exitBlitz24Profile
+		switch issue {
+		case "QUOTE_RATE_LIMITED", "ROUND_TRIP_COST", "PRICE_IMPACT":
+			if qualified && paper.BlitzRequoteReady(d.Report, d.Evidence, now) {
+				issue = ""
+				requote = true
+			}
+		}
 		if qualified && available && issue == "" {
 			size, issue, err = blitzTicket(ctx, s.DB, s.SessionID)
 			if err != nil {
@@ -161,7 +179,7 @@ func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
 	}
 	var pair roundTrip
 	if qualified && available && issue == "" {
-		pair = quotes.pair(ctx, id, d, size)
+		pair = quotes.pair(ctx, id, d, size, policy == paper.Blitz24)
 	}
 	return s.paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
 		if e.State != "RUNNING" || e.Fault != "" || e.Strategy != policy {
@@ -184,7 +202,14 @@ func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
 			action, reason = "REJECTED", issue
 		} else if qualified {
 			action = "REJECTED"
-			reason, err = agentAccountGate(ctx, tx, e.ID, d.Discovery.Sequence, paper.SampleSignal(d.Evidence), size)
+			signal := paper.SampleSignal(d.Evidence)
+			if requote && signal == "" {
+				signal = pair.buy.Order.RequestID
+				if len(d.Evidence.Quotes) == 1 {
+					signal = d.Evidence.Quotes[0].Order.RequestID
+				}
+			}
+			reason, err = agentAccountGate(ctx, tx, e.ID, d.Discovery.Sequence, signal, size)
 			if err != nil {
 				return err
 			}
@@ -218,7 +243,7 @@ func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
 				switch {
 				case superseded:
 					reason = "SCREEN_SUPERSEDED"
-				case !paper.SampleReady(d.Report, d.Evidence, now):
+				case !paper.SampleReady(d.Report, d.Evidence, now) && !(requote && paper.BlitzRequoteReady(d.Report, d.Evidence, now)):
 					reason = "SCREEN_STALE"
 				case !ok:
 					reason = "STALE_OR_UNECONOMIC_QUOTE"
@@ -298,7 +323,7 @@ func agentAccountGate(ctx context.Context, tx *sql.Tx, id string, discovery int6
  e.exit_heartbeat>clock_timestamp()-interval '12 seconds' AND e.last_audit>clock_timestamp()-interval '12 seconds',false),
  cap.next_entry=$4 AND cap.equity IS NOT NULL,
  EXISTS(SELECT 1 FROM paper_positions p JOIN token_security_snapshots t ON p.screen_id=t.id
- WHERE p.session_id=$1 AND p.discovery=$2 AND t.evidence#>>'{quotes,0,order,RequestID}'=$3)
+ WHERE p.session_id=$1 AND p.discovery=$2 AND coalesce(t.evidence#>>'{quotes,0,order,RequestID}',p.entry_quote#>>'{order,RequestID}')=$3)
  FROM paper_engine e JOIN paper_capacity cap USING(session_id) WHERE session_id=$1`, id, discovery, signal, size).Scan(&running, &ready, &room, &used)
 	if err != nil {
 		return "", err

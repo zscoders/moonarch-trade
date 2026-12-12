@@ -41,6 +41,12 @@ func (j Jupiter) quote(ctx context.Context, in, out, amount, kind, parent string
 			result.attempt.Issue = IssueCode(err)
 		}
 	}()
+	switch {
+	case kind == "paper.quote" && out == usdc, kind == "quote.reverse":
+		ctx = context.WithValue(ctx, quotePriority{}, 0)
+	case kind == "paper.quote":
+		ctx = context.WithValue(ctx, quotePriority{}, 70)
+	}
 	values := url.Values{"inputMint": {in}, "outputMint": {out}, "amount": {amount}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.jup.ag/swap/v2/order?"+values.Encode(), nil)
 	if err != nil {
@@ -52,7 +58,7 @@ func (j Jupiter) quote(ctx context.Context, in, out, amount, kind, parent string
 	var raw json.RawMessage
 	resp, err := j.Client.Do(req)
 	if err != nil {
-		return result, Issue("UNAVAILABLE")
+		return result, Issue(IssueCode(err))
 	}
 	defer resp.Body.Close()
 	result.attempt.HTTPStatus = resp.StatusCode

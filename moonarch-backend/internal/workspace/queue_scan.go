@@ -10,9 +10,12 @@ const (
 	backlogScan  scanLane = 39
 )
 
-const recentScreenRateLimit = `SELECT 1 FROM token_security_snapshots
+// Jupiter flow/quote throttling has its own shared, provider-timed backoff.
+// Continue to pause supplemental scans on RPC or DEX throttling.
+const recentScreenRateLimit = `SELECT 1 FROM jupiter_budget WHERE retry_at>now()
+ UNION ALL SELECT 1 FROM token_security_snapshots
  WHERE observed_at >= now()-interval '1 minute'
- AND evidence->'issues' @? '$.* ? (@ == "RATE_LIMITED")'`
+ AND ((evidence->'issues') - 'flow' - 'quotes') @? '$.* ? (@ == "RATE_LIMITED")'`
 
 // Both orders are backed by discovery indexes. Skip a claimed pool while its
 // worker is collecting evidence. Already screened pools belong to the rotation.

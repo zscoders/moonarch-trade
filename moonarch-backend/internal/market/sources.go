@@ -78,7 +78,7 @@ func fetch(client *http.Client, req *http.Request, target any) error {
 func fetchBounded(client *http.Client, req *http.Request, target any, limit int64) error {
 	resp, err := client.Do(req)
 	if err != nil {
-		return Issue("UNAVAILABLE")
+		return Issue(IssueCode(err))
 	}
 	defer resp.Body.Close()
 	if err := statusError(resp.StatusCode); err != nil {
