@@ -7,16 +7,17 @@ import (
 // All five policies share risk, quotes, order size and exit settings. A version
 // names immutable entry rules so historical results remain interpretable.
 const (
-	Blitz = "AR-Blitz/2"
-	Sage  = "AR-Sage/2"
-	Hype  = "AR-Hype/2"
-	Hex   = "AR-Hex/2"
-	Ghost = "AR-Ghost/2"
+	Blitz   = "AR-Blitz/2"
+	Blitz24 = "AR-Blitz/24h-1"
+	Sage    = "AR-Sage/2"
+	Hype    = "AR-Hype/2"
+	Hex     = "AR-Hex/2"
+	Ghost   = "AR-Ghost/2"
 )
 
 func IsAgent(policy string) bool {
 	switch policy {
-	case Blitz, Sage, Hype, Hex, Ghost:
+	case Blitz24, Blitz, Sage, Hype, Hex, Ghost:
 		return true
 	}
 	return false
@@ -26,6 +27,8 @@ func IsAgent(policy string) bool {
 // (including both minimum fills, impact and fees) are applied separately.
 func AgentThreshold(policy string) int {
 	switch policy {
+	case Blitz24:
+		return 40
 	case Blitz:
 		return 65
 	case Sage:
@@ -80,6 +83,15 @@ func AgentDecision(policy string, r shield.Report, e shield.Evidence, trending b
 		}
 	}
 	switch policy {
+	case Blitz24:
+		// A faster paper variant can enter on either observed momentum or
+		// sustained buying pressure. Early pools still need cost coverage.
+		rising := has5 && m5 > 0
+		add("risingPrice", 40, rising)
+		add("buyersLead", 40, pressure)
+		add("risingTradeRate", 10, accelerating)
+		add("volumeSpike", 10, spike)
+		require("momentumOrBuyingPressure", rising || pressure)
 	case Blitz:
 		add("momentumAfterCost", 40, momentum)
 		add("volumeSpike", 25, spike)

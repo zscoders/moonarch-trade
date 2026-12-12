@@ -78,6 +78,14 @@ All signals still require replay-verified evidence, the paper security screen, m
 
 Compare signals before risk checks, closed trades, realized net after fees, return on the initial 30 USDC, win rate and maximum settled drawdown. Equity includes open exposure only while priced. Expand a recent score for its components. A high score can still be rejected by a required condition or an execution check. Pausing entries leaves exits active.
 
+### Blitz 24h compounding experiment
+
+Migration 045 starts one independent 24-hour paper window alongside Blitz V2. The experiment inherits the baseline's initial pause or fault as a pause. Restarts, pauses and resumes never reset the clock. This account begins with 30 simulated USDC split into 18 active, 10 protected and 2 for fees. Each new position uses one third of settled capital rounded down to the USDC micro-unit. Both wins and losses change the next order. The five V2 comparison accounts retain their allocations and history.
+
+Blitz 24h scores positive five-minute price change and buyer pressure at 40 points each, with 10 each for rising trade rate and volume spike. Either 40-point signal can qualify. Security checks, early-pool checks, loss limits and two fresh quotes at the actual order size still apply. The account holds one position at a time and accepts at most five entry intents in any rolling 10 minutes, including pending buys. There is no minimum trade count.
+
+Exits trigger on +50% net of simulated fees, −2% net, 100 seconds, a safety condition or the end of the window. A trigger requires an executable price to settle and cannot guarantee a fill at that threshold. After expiry entries stop and pending positions keep seeking a sell route. The panel reports the final settled balance once all exits reconcile, including any delayed exit after the cutoff. The curve shows settled capital by closed trade. The experiment is separate from the V2 rankings and has no wallet or signing path.
+
 ## Operations
 
 - `docker compose ps` and `docker compose logs api` show service health and polling failures.

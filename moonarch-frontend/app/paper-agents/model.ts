@@ -56,6 +56,7 @@ export type Book = {
   hourTrends: { trend: string; closed: number; wins: number; net: number }[];
 };
 export type Board = {
+  blitz24?: import("./blitz24").BlitzRun;
   scans?: AgentScan[];
   events?: AgentEvent[];
   screens15m: number;

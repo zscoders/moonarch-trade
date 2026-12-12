@@ -45,7 +45,11 @@ export async function POST(req: Request) {
     let allowed = false;
     if (agentCommand) {
       const board = await backendFetch(new URL("/v1/paper-agents", base()), { cache: "no-store", signal: AbortSignal.timeout(5000) });
-      allowed = board.ok && (await board.json()).agents.some((agent: {sessionId: string}) => agent.sessionId === b.sessionId);
+      if (board.ok) {
+        const data = await board.json();
+        allowed = typeof b.sessionId === "string" && (data.blitz24?.sessionId === b.sessionId ||
+          data.agents.some((agent: {sessionId: string}) => agent.sessionId === b.sessionId));
+      }
     } else {
       allowed = await selected(b.mode, b.sessionId);
     }

@@ -10,6 +10,7 @@ import (
 )
 
 type AgentBoard struct {
+	Blitz24        json.RawMessage `json:"blitz24"`
 	Archive        json.RawMessage `json:"archive"`
 	Full15m        int             `json:"full15m"`
 	StartedAt      time.Time       `json:"startedAt"`
@@ -80,7 +81,7 @@ func (s Store) ReadAgentBoard(ctx context.Context, includeScans bool) (AgentBoar
 		return a, err
 	}
 	if err = tx.QueryRowContext(ctx, `SELECT started_at,checked_at,evaluated,t.observed_at,
- coalesce(t.token,'null'::jsonb) FROM (SELECT min(started_at) started_at,CASE WHEN count(checked_at)=count(*) THEN min(checked_at) END checked_at,sum(evaluated) evaluated FROM paper_agent_v2) progress LEFT JOIN LATERAL
+ coalesce(t.token,'null'::jsonb) FROM (SELECT min(started_at) started_at,CASE WHEN count(checked_at)=count(*) THEN min(checked_at) END checked_at,sum(evaluated) evaluated FROM paper_agent_v2 JOIN paper_engine USING(session_id) WHERE mode IN `+agentModes+`) progress LEFT JOIN LATERAL
  (SELECT observed_at,jsonb_build_object('mint',mint,'pool',report->>'pool','symbol',report->>'symbol') token
  FROM token_security_snapshots ORDER BY id DESC LIMIT 1) t ON true`).Scan(&a.StartedAt, &a.CheckedAt, &a.Evaluated, &a.LatestScreenAt, &a.LatestToken); err != nil {
 		return a, err
@@ -92,6 +93,9 @@ func (s Store) ReadAgentBoard(ctx context.Context, includeScans bool) (AgentBoar
  CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE state='CLOSED') closed,count(*) FILTER (WHERE realized>0) wins,
  count(*) FILTER (WHERE state<>'CLOSED') active FROM paper_positions WHERE session_id=e.session_id) h
  WHERE e.mode IN `+archivedAgentModes).Scan(&a.Archive); err != nil {
+		return a, err
+	}
+	if err = tx.QueryRowContext(ctx, blitz24Board).Scan(&a.Blitz24); err != nil {
 		return a, err
 	}
 	// Drawdown uses settled positions including both fees. A stranded/open trade

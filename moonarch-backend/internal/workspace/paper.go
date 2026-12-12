@@ -97,14 +97,14 @@ func (s Simulator) AuditPaper(ctx context.Context, start bool) error {
  (p.state='BUY_PENDING' AND l.buys+l.sells<>0) OR
  (p.state IN('OPEN','STRANDED','EXIT_PENDING') AND (l.buys<>1 OR l.sells<>0 OR l.qty<>p.quantity)) OR
  (p.state='CLOSED' AND (l.buys<>1 OR l.sells<>1 OR l.qty<>0 OR p.realized IS DISTINCT FROM l.pnl))))
- OR EXISTS(SELECT 1 FROM paper_balances WHERE session_id=$1 AND (cash<0 OR fees<0 OR reserve<20000000))
+ OR EXISTS(SELECT 1 FROM paper_balances JOIN paper_engine USING(session_id) WHERE session_id=$1 AND (cash<0 OR fees<0 OR reserve<CASE WHEN strategy=$2 THEN 10000000 ELSE 20000000 END))
  OR EXISTS(WITH totals AS (
    SELECT id,reserve_delta,fee_delta,realized,SUM(realized) OVER (ORDER BY id) AS total
    FROM paper_ledger WHERE side='SELL' AND position_id IN (SELECT id FROM paper_positions WHERE session_id=$1)
  ), gains AS (
    SELECT *,greatest(0,total-greatest(0,MAX(total) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING))) AS gain
    FROM totals
- ) SELECT 1 FROM gains WHERE reserve_delta<>trunc(gain/5) OR fee_delta<>trunc(gain/10)-1000)`, e.ID).Scan(&broken)
+ ) SELECT 1 FROM gains WHERE reserve_delta<>trunc(gain/5) OR fee_delta<>trunc(gain/10)-1000)`, e.ID, paper.Blitz24).Scan(&broken)
 		if err != nil {
 			return err
 		}

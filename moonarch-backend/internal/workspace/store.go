@@ -82,8 +82,8 @@ func (s Store) Session(ctx context.Context, mode string) (Session, error) {
 	result.Status = "STANDBY"
 	if err == nil {
 		result.AutoCompounding = true
-		err = s.DB.QueryRowContext(ctx, `SELECT state,state='RUNNING' AND fault='' AND exit_heartbeat>now()-interval '12 seconds' AND last_audit>now()-interval '12 seconds'
-  AND cap.next_entry>0 AND cap.equity IS NOT NULL,fault<>'LEDGER_MISMATCH' AND recovered_at IS NOT NULL FROM paper_engine JOIN paper_capacity cap USING(session_id) WHERE session_id=$1`, result.ID).Scan(&result.Status, &result.EntryAllowed, &result.ExitAllowed)
+		err = s.DB.QueryRowContext(ctx, `SELECT state,coalesce(state='RUNNING' AND fault='' AND exit_heartbeat>now()-interval '12 seconds' AND last_audit>now()-interval '12 seconds'
+  AND cap.next_entry>0 AND cap.equity IS NOT NULL,false),fault<>'LEDGER_MISMATCH' AND recovered_at IS NOT NULL FROM paper_engine JOIN paper_capacity cap USING(session_id) WHERE session_id=$1`, result.ID).Scan(&result.Status, &result.EntryAllowed, &result.ExitAllowed)
 	}
 	return result, err
 }

@@ -16,6 +16,7 @@ import (
 	"moonarch-backend/internal/shield"
 )
 
+const exitBlitz24Profile = "blitz-24h/1"
 const exitGrowthProfile = "paper-growth/1"
 const exitReturnProfile = "paper-growth/2"
 const exitAdaptiveProfile = "adaptive-growth/1"
@@ -41,6 +42,17 @@ func (p exposure) profitArm() int64 {
 
 // Each trigger uses net USDC atomic units after both sides of the trade.
 func (p exposure) priceExit(net int64, momentum bool, now time.Time) string {
+	if p.Profile == exitBlitz24Profile {
+		switch {
+		case net >= (p.Notional+1)/2:
+			return "TAKE_PROFIT"
+		case net <= -(p.Notional+49)/50:
+			return "STOP_LOSS"
+		case now.Sub(p.Opened) >= 100*time.Second:
+			return "TIME_LIMIT"
+		}
+		return ""
+	}
 	if net <= -(p.Notional+p.BuyFee+49)/50 {
 		return "STOP_LOSS"
 	}
@@ -143,6 +155,12 @@ func (s Simulator) dueExits(ctx context.Context) ([]exposure, error) {
 	err := s.paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
 		if _, err := tx.ExecContext(ctx, "UPDATE paper_engine SET exit_heartbeat=clock_timestamp() WHERE session_id=$1", e.ID); err != nil {
 			return err
+		}
+		if e.Strategy == paper.Blitz24 && e.State != "EXIT_ONLY" {
+			if _, err := tx.ExecContext(ctx, `UPDATE paper_engine SET state='EXIT_ONLY',version=version+1
+    WHERE session_id=$1 AND EXISTS(SELECT 1 FROM paper_agent_v2 WHERE session_id=$1 AND started_at+interval '24 hours'<=clock_timestamp())`, e.ID); err != nil {
+				return err
+			}
 		}
 		if e.Fault == "LEDGER_MISMATCH" {
 			return nil
@@ -300,7 +318,7 @@ func (s Simulator) probeExit(ctx context.Context, q Quoter, p exposure) error {
 			return event(ctx, tx, e, "FULL_EXIT_INTENT", p.ID)
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE paper_positions SET state='OPEN',failures=0,quote_issue='',value_units=$2,valued_at=$3,peak_net=$4,
- next_check=clock_timestamp()+CASE WHEN simulation_screen THEN interval '5 seconds' ELSE interval '0 seconds' END,
+ next_check=clock_timestamp()+CASE WHEN exit_profile='blitz-24h/1' THEN interval '2 seconds' WHEN simulation_screen THEN interval '5 seconds' ELSE interval '0 seconds' END,
  version=version+1 WHERE id=$1`, p.ID, proceeds, quote.ReceivedAt, peak)
 		if err != nil {
 			return err
@@ -352,6 +370,15 @@ func exitMarket(ctx context.Context, tx *sql.Tx, e engineRow, p exposure, wantMo
 	}
 	if !allowed || r.Mint != p.Mint {
 		return "SECURITY_GATE", false, nil
+	}
+	if p.Profile == exitBlitz24Profile {
+		var expired bool
+		if err := tx.QueryRowContext(ctx, "SELECT started_at+interval '24 hours'<=clock_timestamp() FROM paper_agent_v2 WHERE session_id=$1", e.ID).Scan(&expired); err != nil {
+			return "", false, err
+		}
+		if expired {
+			return "EXPERIMENT_ENDED", false, nil
+		}
 	}
 	if e.State == "EXIT_ONLY" || p.Reason == "EXIT_ONLY" {
 		return "EXIT_ONLY", false, nil

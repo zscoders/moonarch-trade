@@ -223,6 +223,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	blitz, err := store.Session(ctx, "PAPER_BLITZ_24H")
+	if err != nil {
+		return err
+	}
+	agents = append(agents, workspace.Simulator{Store: store, SessionID: blitz.ID})
 	retired, err := store.RetiredAgentExits(ctx)
 	if err != nil {
 		return err

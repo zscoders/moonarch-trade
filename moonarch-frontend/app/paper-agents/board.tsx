@@ -5,6 +5,7 @@ import { Badge, Button, Card, CardHeader, Note } from "../ui/components";
 import { useLiveClock } from "../ui/use-live-clock";
 import { Skeleton } from "../ui/skeleton";
 
+import { Blitz24 } from "./blitz24";
 import { AgentTerminal } from "./terminal";
 import { descriptions, usd, date, human, name, rationale, type Board } from "./model";
 import { useAgentStream } from "./use-agent-stream";
@@ -16,6 +17,7 @@ export function PaperAgents() {
   const [error, setError] = useState(false);
   const [selected, setSelected] = useState("AR-Blitz/2");
   const [pending, setPending] = useState(false);
+  const [blitzNotice, setBlitzNotice] = useState("");
   const [notice, setNotice] = useState("");
   const [refresh, setRefresh] = useState(0);
   const fallback = stream.status === "Reconnecting";
@@ -42,20 +44,25 @@ export function PaperAgents() {
     return () => clearTimeout(timer);
   }, [lastFill]);
   const book = board?.agents.find(a => a.policy === selected);
-  async function command(action: "resume" | "pause") {
-    if (!book || pending) return;
-    setPending(true); setNotice("");
+  async function command(action: "resume" | "pause", experiment = false) {
+    const target = experiment ? board?.blitz24 : book;
+    if (!target || pending) return;
+    const notify = experiment ? setBlitzNotice : setNotice;
+    const label = "policy" in target ? name(target.policy) : "Blitz 24h";
+    setPending(true); notify("");
     try {
       const r = await fetch("/api/paper", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mode: "PAPER_AGENTS", action, sessionId: book.sessionId, version: book.version, requestId: crypto.randomUUID() }) });
-      setNotice(r.ok ? name(book.policy) + (action === "pause" ? " entries paused. Open positions remain monitored." : " entries resumed.") : "Command declined. Check the worker and risk limits.");
-    } catch { setNotice("Command status unavailable. Check the updated account state."); }
+        body: JSON.stringify({ mode: "PAPER_AGENTS", action, sessionId: target.sessionId, version: target.version, requestId: crypto.randomUUID() }) });
+      notify(r.ok ? label + (action === "pause" ? " entries paused. Open positions remain monitored." : " entries resumed.") : "Command declined. Check the worker and risk limits.");
+    } catch { notify("Command status unavailable. Check the updated account state."); }
     finally { setPending(false); setRefresh(v => v + 1); }
   }
   const delayed = useLiveClock(now => !board?.checkedAt || now - Date.parse(board.checkedAt) > 20000);
   return <div className="stack">
     {error && <div role="alert" className="error">Agent data unavailable.{board && " Showing the last response."} <Button onClick={() => setRefresh(v => v + 1)}>Retry</Button></div>}
     <AgentTerminal board={board} stream={stream} selected={selected} onSelect={policy => { setSelected(policy); setNotice(""); }} />
+    {board?.blitz24 && <Blitz24 run={board.blitz24} pending={pending} error={error} notice={blitzNotice}
+      toggle={() => void command(board.blitz24?.state === "RUNNING" ? "pause" : "resume", true)} />}
     <Card className="stack"><CardHeader title="Paper Agents V2 · Performance"><Badge tone="accent">Paper only</Badge></CardHeader>
       <Note>Five independent 30 USDC accounts score fresh market screens with different rules. Each can hold one 1 USDC position. Standard exits use +3%, −2% or 180 seconds and require a fresh sell quote.</Note>
       {!board ? !error && <Skeleton variant="table" label="Loading paper agents" /> : <>

@@ -69,6 +69,15 @@ func (s Store) Command(ctx context.Context, c PaperCommand) error {
 				}
 				strategy = c.Strategy
 			case "resume":
+				if e.Strategy == paper.Blitz24 {
+					var ended bool
+					if err = tx.QueryRowContext(ctx, "SELECT started_at+interval '24 hours'<=clock_timestamp() FROM paper_agent_v2 WHERE session_id=$1", e.ID).Scan(&ended); err != nil {
+						return err
+					}
+					if ended {
+						return ErrConflict
+					}
+				}
 				if e.Fault != "" || !e.Heartbeat.Valid || time.Since(e.Heartbeat.Time) > 12*time.Second {
 					return ErrConflict
 				}

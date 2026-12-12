@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"sync"
 	"time"
 
@@ -70,7 +71,7 @@ func RunAgentEntries(ctx context.Context, agents []Simulator, q Quoter) {
 	wg.Wait()
 }
 
-// Coalesce identical one-USDC requests for a screen without sharing the
+// Coalesce identical notional requests for a screen without sharing the
 // decisions or holding any account lock over the network.
 type agentQuotes struct {
 	q     Quoter
@@ -81,20 +82,22 @@ type roundTrip struct {
 	issue     string
 }
 
-func (a *agentQuotes) pair(ctx context.Context, id int64, d SecurityDetail) roundTrip {
+func (a *agentQuotes) pair(ctx context.Context, id int64, d SecurityDetail, size int64) roundTrip {
 	mint := d.Report.Mint
+	key := [2]int64{id, size}
+	amount := strconv.FormatInt(size, 10)
 	if ev := d.Evidence; ev.ReverseAtMinimum && len(ev.Quotes) == 2 && ev.Quotes[1].Parent == ev.Quotes[0].Order.RequestID {
 		b, r := ev.Quotes[0], ev.Quotes[1]
-		if _, ok := paper.SizedEntryQuotes(b, r, mint, paper.Notional, time.Now()); ok {
+		if _, ok := paper.SizedEntryQuotes(b, r, mint, size, time.Now()); ok {
 			return roundTrip{b, r, ""}
 		}
 	}
 	fetch := sync.OnceValue(func() roundTrip {
-		b, err := a.q.PaperQuote(ctx, shield.USDC, mint, "1000000")
+		b, err := a.q.PaperQuote(ctx, shield.USDC, mint, amount)
 		if err != nil {
 			return roundTrip{issue: "BUY_" + market.IssueCode(err)}
 		}
-		qty, ok := paper.Minimum(b, shield.USDC, mint, "1000000", time.Now())
+		qty, ok := paper.Minimum(b, shield.USDC, mint, amount, time.Now())
 		if !ok {
 			return roundTrip{issue: "BUY_QUOTE_INVALID"}
 		}
@@ -105,9 +108,9 @@ func (a *agentQuotes) pair(ctx context.Context, id int64, d SecurityDetail) roun
 		sell.Parent = b.Order.RequestID
 		return roundTrip{b, sell, ""}
 	})
-	f, loaded := a.cache.LoadOrStore(id, fetch)
+	f, loaded := a.cache.LoadOrStore(key, fetch)
 	if !loaded {
-		defer time.AfterFunc(2*time.Second, func() { a.cache.Delete(id) })
+		defer time.AfterFunc(2*time.Second, func() { a.cache.Delete(key) })
 	}
 	return f.(func() roundTrip)()
 }
@@ -129,7 +132,7 @@ func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
  AND t.observed_at BETWEEN greatest(a.started_at,now()-interval '90 seconds') AND now()
  AND NOT EXISTS(SELECT 1 FROM token_security_snapshots n WHERE n.discovery=t.discovery AND n.id>t.id)
  ORDER BY t.id LIMIT 1) s
- WHERE a.session_id=$1 AND e.state='RUNNING' AND e.fault=''`, s.SessionID, shield.Version).Scan(&last, &policy, &id, &mint, &available, &trending)
+ WHERE a.session_id=$1 AND (e.strategy<>$3 OR a.started_at+interval '24 hours'>now()) AND e.state='RUNNING' AND e.fault=''`, s.SessionID, shield.Version, paper.Blitz24).Scan(&last, &policy, &id, &mint, &available, &trending)
 	if errors.Is(err, sql.ErrNoRows) {
 		_, err = s.DB.ExecContext(ctx, `UPDATE paper_agent_v2 SET checked_at=clock_timestamp() WHERE session_id=$1
  AND (checked_at IS NULL OR checked_at<now()-interval '5 seconds')`, s.SessionID)
@@ -145,9 +148,20 @@ func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
 	decision := paper.AgentDecision(policy, d.Report, d.Evidence, trending)
 	qualified := decision.Reason == "QUALIFIED"
 	issue := agentScreenIssue(d, mint, time.Now())
+	size := paper.Notional
+	profile := "micro/1"
+	if policy == paper.Blitz24 {
+		profile = exitBlitz24Profile
+		if qualified && available && issue == "" {
+			size, issue, err = blitzTicket(ctx, s.DB, s.SessionID)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	var pair roundTrip
 	if qualified && available && issue == "" {
-		pair = quotes.pair(ctx, id, d)
+		pair = quotes.pair(ctx, id, d, size)
 	}
 	return s.paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
 		if e.State != "RUNNING" || e.Fault != "" || e.Strategy != policy {
@@ -170,7 +184,7 @@ func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
 			action, reason = "REJECTED", issue
 		} else if qualified {
 			action = "REJECTED"
-			reason, err = agentAccountGate(ctx, tx, e.ID, d.Discovery.Sequence, paper.SampleSignal(d.Evidence))
+			reason, err = agentAccountGate(ctx, tx, e.ID, d.Discovery.Sequence, paper.SampleSignal(d.Evidence), size)
 			if err != nil {
 				return err
 			}
@@ -179,6 +193,16 @@ func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
 			}
 			if reason == "" {
 				reason = pair.issue
+			}
+			if reason == "" && policy == paper.Blitz24 {
+				var current int64
+				current, reason, err = blitzTicket(ctx, tx, e.ID)
+				if err != nil {
+					return err
+				}
+				if reason == "" && current != size {
+					reason = "SIZE_CHANGED"
+				}
 			}
 			if reason == "" {
 				if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(64721,2)"); err != nil {
@@ -189,8 +213,8 @@ func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
 					return err
 				}
 				now := time.Now().UTC()
-				qty, ok := paper.SizedEntryQuotes(pair.buy, pair.sell, mint, paper.Notional, now)
-				_, covered := paper.MomentumEntryQuotes(pair.buy, pair.sell, mint, paper.Notional, now, d.Evidence.Pair.PriceChange["m5"])
+				qty, ok := paper.SizedEntryQuotes(pair.buy, pair.sell, mint, size, now)
+				_, covered := paper.MomentumEntryQuotes(pair.buy, pair.sell, mint, size, now, d.Evidence.Pair.PriceChange["m5"])
 				switch {
 				case superseded:
 					reason = "SCREEN_SUPERSEDED"
@@ -209,12 +233,18 @@ func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
 					if err != nil {
 						return err
 					}
-					err = tx.QueryRowContext(ctx, `INSERT INTO paper_positions(session_id,screen_id,discovery,mint,symbol,state,quantity,entry_quote,entry_probe,entry_notional,simulation_screen)
-     VALUES($1,$2,$3,$4,$5,'BUY_PENDING',$6,$7,$8,$9,true) RETURNING id`, e.ID, id, d.Discovery.Sequence, mint, d.Report.Symbol, qty, buy, sell, paper.Notional).Scan(&pos)
-					if err != nil {
+					err = tx.QueryRowContext(ctx, `INSERT INTO paper_positions(session_id,screen_id,discovery,mint,symbol,state,quantity,entry_quote,entry_probe,entry_notional,simulation_screen,exit_profile)
+     SELECT $1,$2,$3,$4,$5,'BUY_PENDING',$6,$7,$8,$9,true,$10
+     WHERE $10::text<>'blitz-24h/1' OR EXISTS(SELECT 1 FROM paper_agent_v2
+       WHERE session_id=$1 AND started_at+interval '24 hours'>clock_timestamp()) RETURNING id`, e.ID, id, d.Discovery.Sequence, mint, d.Report.Symbol, qty, buy, sell, size, profile).Scan(&pos)
+					// The snapshot lock may have been held across the cutoff.
+					if errors.Is(err, sql.ErrNoRows) {
+						reason = "EXPERIMENT_ENDED"
+					} else if err != nil {
 						return err
+					} else {
+						action, reason = "BUY", "QUALIFIED"
 					}
-					action, reason = "BUY", "QUALIFIED"
 				}
 			}
 		}
@@ -262,14 +292,14 @@ func agentScreenIssue(d SecurityDetail, mint string, now time.Time) string {
 	return ""
 }
 
-func agentAccountGate(ctx context.Context, tx *sql.Tx, id string, discovery int64, signal string) (string, error) {
+func agentAccountGate(ctx context.Context, tx *sql.Tx, id string, discovery int64, signal string, size int64) (string, error) {
 	var running, ready, room, used bool
 	err := tx.QueryRowContext(ctx, `SELECT e.state='RUNNING',coalesce(e.fault='' AND e.recovered_at IS NOT NULL AND
  e.exit_heartbeat>clock_timestamp()-interval '12 seconds' AND e.last_audit>clock_timestamp()-interval '12 seconds',false),
  cap.next_entry=$4 AND cap.equity IS NOT NULL,
  EXISTS(SELECT 1 FROM paper_positions p JOIN token_security_snapshots t ON p.screen_id=t.id
  WHERE p.session_id=$1 AND p.discovery=$2 AND t.evidence#>>'{quotes,0,order,RequestID}'=$3)
- FROM paper_engine e JOIN paper_capacity cap USING(session_id) WHERE session_id=$1`, id, discovery, signal, paper.Notional).Scan(&running, &ready, &room, &used)
+ FROM paper_engine e JOIN paper_capacity cap USING(session_id) WHERE session_id=$1`, id, discovery, signal, size).Scan(&running, &ready, &room, &used)
 	if err != nil {
 		return "", err
 	}

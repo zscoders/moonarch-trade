@@ -396,3 +396,45 @@
 @media (prefers-reduced-motion: no-preference) {
   .pa-score-track span { transition: width .28s ease; }
 }
+.b24-overview, .b24-metrics {
+  display: grid;
+  gap: 12px;
+}
+.b24-overview {
+  grid-template-columns: repeat(auto-fit, minmax(min(330px, 100%), 1fr));
+}
+.b24-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(110px, 100%), 1fr));
+  align-content: center;
+}
+.b24-state, .b24-chart, .b24-metrics {
+  color: var(--muted);
+  font-size: .77rem;
+  font-variant-numeric: tabular-nums;
+}
+.b24-state, .b24-chart div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.b24-state strong, .b24-metrics strong {
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+}
+.b24-metrics strong {
+  display: block;
+  font-size: 1rem;
+  margin-top: 6px;
+}
+.b24-chart {
+  padding: 12px 16px;
+  background: var(--raised);
+  border-radius: 8px;
+}
+.b24-chart svg {
+  display: block;
+  width: 100%;
+  height: 72px;
+}
