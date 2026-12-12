@@ -5,9 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"time"
+
+	"moonarch-backend/internal/paper"
 )
 
 type AgentBoard struct {
+	Archive        json.RawMessage `json:"archive"`
+	Full15m        int             `json:"full15m"`
 	StartedAt      time.Time       `json:"startedAt"`
 	CheckedAt      *time.Time      `json:"checkedAt"`
 	LatestScreenAt *time.Time      `json:"latestScreenAt"`
@@ -21,6 +25,11 @@ type AgentBoard struct {
 	Agents         []AgentBook     `json:"agents"`
 }
 type AgentBook struct {
+	Evaluated int64      `json:"evaluated"`
+	Qualified int64      `json:"qualified"`
+	Threshold int        `json:"threshold"`
+	CheckedAt *time.Time `json:"checkedAt"`
+
 	Policy         string          `json:"policy"`
 	ID             string          `json:"sessionId"`
 	Version        int64           `json:"version,string"`
@@ -66,22 +75,31 @@ func (s Store) ReadAgentBoard(ctx context.Context, includeScans bool) (AgentBoar
 			return a, err
 		}
 	}
-	if err = tx.QueryRowContext(ctx, `SELECT count(*),count(DISTINCT mint),count(*) FILTER(WHERE sample_eligible)
- FROM token_security_snapshots WHERE observed_at BETWEEN now()-interval '15 minutes' AND now()`).Scan(&a.Screens15m, &a.Tokens15m, &a.Eligible15m); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT count(*),count(DISTINCT mint),count(*) FILTER(WHERE sample_eligible),count(*) FILTER(WHERE preflight_reason='')
+ FROM token_security_snapshots WHERE observed_at BETWEEN now()-interval '15 minutes' AND now()`).Scan(&a.Screens15m, &a.Tokens15m, &a.Eligible15m, &a.Full15m); err != nil {
 		return a, err
 	}
 	if err = tx.QueryRowContext(ctx, `SELECT started_at,checked_at,evaluated,t.observed_at,
- coalesce(t.token,'null'::jsonb) FROM paper_agent_desk LEFT JOIN LATERAL
+ coalesce(t.token,'null'::jsonb) FROM (SELECT min(started_at) started_at,CASE WHEN count(checked_at)=count(*) THEN min(checked_at) END checked_at,sum(evaluated) evaluated FROM paper_agent_v2) progress LEFT JOIN LATERAL
  (SELECT observed_at,jsonb_build_object('mint',mint,'pool',report->>'pool','symbol',report->>'symbol') token
  FROM token_security_snapshots ORDER BY id DESC LIMIT 1) t ON true`).Scan(&a.StartedAt, &a.CheckedAt, &a.Evaluated, &a.LatestScreenAt, &a.LatestToken); err != nil {
+		return a, err
+	}
+	if err = tx.QueryRowContext(ctx, `SELECT coalesce(jsonb_agg(jsonb_build_object(
+ 'policy',e.strategy,'closed',h.closed,'wins',h.wins,'realized',b.realized,'open',h.active,
+ 'evaluated',(SELECT count(*) FROM paper_decisions d WHERE d.session_id=e.session_id))
+ ORDER BY b.realized DESC,e.strategy),'[]') FROM paper_engine e JOIN paper_balances b USING(session_id)
+ CROSS JOIN LATERAL (SELECT count(*) FILTER (WHERE state='CLOSED') closed,count(*) FILTER (WHERE realized>0) wins,
+ count(*) FILTER (WHERE state<>'CLOSED') active FROM paper_positions WHERE session_id=e.session_id) h
+ WHERE e.mode IN `+archivedAgentModes).Scan(&a.Archive); err != nil {
 		return a, err
 	}
 	// Drawdown uses settled positions including both fees. A stranded/open trade
 	// remains visible even when there is no executable quote for total equity.
 	rows, err := tx.QueryContext(ctx, `SELECT e.strategy,e.session_id,e.version,e.state,e.fault,
  coalesce(e.exit_heartbeat>now()-interval '12 seconds' AND e.last_audit>now()-interval '12 seconds',false),
- b.cash,b.reserve,b.fees,c.equity,b.realized,b.expenses,c.slots,h.closed,h.wins,h.dd,d.rows,p.rows,tr.rows
- FROM paper_engine e JOIN paper_balances b USING(session_id) JOIN paper_capacity c USING(session_id)
+ b.cash,b.reserve,b.fees,c.equity,b.realized,b.expenses,c.slots,h.closed,h.wins,h.dd,d.rows,p.rows,tr.rows,a.evaluated,a.qualified,a.checked_at
+ FROM paper_engine e JOIN paper_agent_v2 a USING(session_id) JOIN paper_balances b USING(session_id) JOIN paper_capacity c USING(session_id)
  CROSS JOIN LATERAL (SELECT count(*) closed,count(*) FILTER(WHERE realized>0) wins,
  coalesce(max(100.0*(peak-nav)/peak),0)::float8 dd FROM (
  SELECT x.*,greatest(30000000,max(nav) OVER(ORDER BY closed_at,id)) peak FROM (
@@ -89,11 +107,11 @@ func (s Store) ReadAgentBoard(ctx context.Context, includeScans bool) (AgentBoar
  FROM paper_positions WHERE session_id=e.session_id AND state='CLOSED') x) y) h
  CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(v ORDER BY n DESC),'[]') rows FROM (
  SELECT t.id n,jsonb_build_object('screen',t.id::text,'mint',t.mint,'pool',t.report->>'pool','symbol',t.report->>'symbol','action',d.action,
- 'reason',d.reason,'score',d.score,'components',d.components,'at',d.observed_at) v FROM
+ 'reason',d.reason,'signalReason',d.signal_reason,'score',d.score,'components',d.components,'at',d.observed_at) v FROM
  (SELECT * FROM paper_decisions WHERE session_id=e.session_id ORDER BY observed_at DESC LIMIT 5) d
  JOIN token_security_snapshots t ON t.id=d.screen_id) recent) d
  CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(v ORDER BY n DESC),'[]') rows FROM (
- SELECT id n,jsonb_build_object('screen',screen_id::text,'mint',mint,'symbol',symbol,'state',state,
+ SELECT id n,jsonb_build_object('screen',screen_id::text,'pool',(SELECT report->>'pool' FROM token_security_snapshots WHERE id=screen_id),'mint',mint,'symbol',symbol,'state',state,
  'at',coalesce(closed_at,opened_at),'reason',coalesce(nullif(exit_reason,''),quote_issue),'net',realized) v
  FROM paper_positions WHERE session_id=e.session_id ORDER BY id DESC LIMIT 5) recent) p
  CROSS JOIN LATERAL (SELECT coalesce(jsonb_agg(to_jsonb(v) ORDER BY trend),'[]') rows FROM (
@@ -109,9 +127,10 @@ func (s Store) ReadAgentBoard(ctx context.Context, includeScans bool) (AgentBoar
 	defer rows.Close()
 	for rows.Next() {
 		var b AgentBook
-		if err = rows.Scan(&b.Policy, &b.ID, &b.Version, &b.State, &b.Fault, &b.Healthy, &b.Cash, &b.Reserve, &b.FeeBalance, &b.Equity, &b.Net, &b.Fees, &b.Open, &b.Closed, &b.Wins, &b.MaxDrawdownPct, &b.Decisions, &b.Positions, &b.HourTrends); err != nil {
+		if err = rows.Scan(&b.Policy, &b.ID, &b.Version, &b.State, &b.Fault, &b.Healthy, &b.Cash, &b.Reserve, &b.FeeBalance, &b.Equity, &b.Net, &b.Fees, &b.Open, &b.Closed, &b.Wins, &b.MaxDrawdownPct, &b.Decisions, &b.Positions, &b.HourTrends, &b.Evaluated, &b.Qualified, &b.CheckedAt); err != nil {
 			return a, err
 		}
+		b.Threshold = paper.AgentThreshold(b.Policy)
 		a.Agents = append(a.Agents, b)
 	}
 	if err = rows.Err(); err != nil {

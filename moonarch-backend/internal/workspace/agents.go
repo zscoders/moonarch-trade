@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"moonarch-backend/internal/market"
@@ -12,7 +13,9 @@ import (
 	"moonarch-backend/internal/shield"
 )
 
-const agentModes = "('PAPER_BLITZ','PAPER_SAGE','PAPER_HYPE','PAPER_HEX','PAPER_GHOST')"
+const archivedAgentModes = "('PAPER_BLITZ','PAPER_SAGE','PAPER_HYPE','PAPER_HEX','PAPER_GHOST')"
+
+const agentModes = "('PAPER_V2_BLITZ','PAPER_V2_SAGE','PAPER_V2_HYPE','PAPER_V2_HEX','PAPER_V2_GHOST')"
 
 func (s Store) AgentSimulators(ctx context.Context) ([]Simulator, error) {
 	rows, err := s.DB.QueryContext(ctx, "SELECT session_id FROM paper_engine WHERE mode IN "+agentModes+" ORDER BY mode")
@@ -37,190 +40,226 @@ func (s Store) AgentSimulators(ctx context.Context) ([]Simulator, error) {
 	return v, nil
 }
 
-func (s Store) RunAgentEntries(ctx context.Context, q Quoter) {
-	worker(ctx, 500*time.Millisecond, "agent entries", func(tick context.Context) error { return s.agentEntry(tick, q) })
+// Keep V1 positions on their original ledger and exit profile until settled.
+func (s Store) RetiredAgentExits(ctx context.Context) ([]Simulator, error) {
+	rows, err := s.DB.QueryContext(ctx, `SELECT session_id FROM paper_engine e WHERE mode IN `+archivedAgentModes+`
+ AND EXISTS(SELECT 1 FROM paper_positions p WHERE p.session_id=e.session_id AND p.state<>'CLOSED')`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sims []Simulator
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		sims = append(sims, Simulator{s, id})
+	}
+	return sims, rows.Err()
 }
 
-// One cursor and one pair of quote-only requests for all five accounts. Commit the
-// decisions, simulated orders and cursor together. A second replica can skip a busy desk.
-func (s Store) agentEntry(ctx context.Context, q Quoter) error {
-	tx, err := s.DB.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+func RunAgentEntries(ctx context.Context, agents []Simulator, q Quoter) {
+	var wg sync.WaitGroup
+	quotes := &agentQuotes{q: q}
+	for _, sim := range agents {
+		wg.Go(func() {
+			worker(ctx, 500*time.Millisecond, "agent entries", func(tick context.Context) error { return sim.agentEntry(tick, quotes) })
+		})
 	}
-	defer tx.Rollback()
+	wg.Wait()
+}
+
+// Coalesce identical one-USDC requests for a screen without sharing the
+// decisions or holding any account lock over the network.
+type agentQuotes struct {
+	q     Quoter
+	cache sync.Map
+}
+type roundTrip struct {
+	buy, sell shield.Quote
+	issue     string
+}
+
+func (a *agentQuotes) pair(ctx context.Context, id int64, d SecurityDetail) roundTrip {
+	mint := d.Report.Mint
+	if ev := d.Evidence; ev.ReverseAtMinimum && len(ev.Quotes) == 2 && ev.Quotes[1].Parent == ev.Quotes[0].Order.RequestID {
+		b, r := ev.Quotes[0], ev.Quotes[1]
+		if _, ok := paper.SizedEntryQuotes(b, r, mint, paper.Notional, time.Now()); ok {
+			return roundTrip{b, r, ""}
+		}
+	}
+	fetch := sync.OnceValue(func() roundTrip {
+		b, err := a.q.PaperQuote(ctx, shield.USDC, mint, "1000000")
+		if err != nil {
+			return roundTrip{issue: "BUY_" + market.IssueCode(err)}
+		}
+		qty, ok := paper.Minimum(b, shield.USDC, mint, "1000000", time.Now())
+		if !ok {
+			return roundTrip{issue: "BUY_QUOTE_INVALID"}
+		}
+		sell, err := a.q.PaperQuote(ctx, mint, shield.USDC, qty)
+		if err != nil {
+			return roundTrip{issue: "REVERSE_" + market.IssueCode(err)}
+		}
+		sell.Parent = b.Order.RequestID
+		return roundTrip{b, sell, ""}
+	})
+	f, loaded := a.cache.LoadOrStore(id, fetch)
+	if !loaded {
+		defer time.AfterFunc(2*time.Second, func() { a.cache.Delete(id) })
+	}
+	return f.(func() roundTrip)()
+}
+
+// Every V2 book consumes fresh full screens, including those excluded from
+// the legacy sampler. Preflight skips are already on the shared scan tape.
+func (s Simulator) agentEntry(ctx context.Context, quotes *agentQuotes) error {
 	var last, id int64
-	var started time.Time
-	var mint string
-	var trending bool
-	err = tx.QueryRowContext(ctx, "SELECT last_screen,started_at FROM paper_agent_desk FOR UPDATE SKIP LOCKED").Scan(&last, &started)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	err = tx.QueryRowContext(ctx, `SELECT s.id,s.mint,EXISTS(SELECT 1 FROM discovery_cohorts c WHERE c.discovery=s.discovery
+	var mint, policy string
+	var trending, available bool
+	err := s.DB.QueryRowContext(ctx, `SELECT a.last_screen,e.strategy,s.id,s.mint,
+ NOT EXISTS(SELECT 1 FROM paper_positions p WHERE p.session_id=e.session_id AND p.state<>'CLOSED'),
+ EXISTS(SELECT 1 FROM discovery_cohorts c WHERE c.discovery=s.discovery
  AND c.cohort IN ('jupiter_trending_5m','jupiter_trending_24h') AND c.first_seen_at<=s.observed_at
  AND c.last_flow_observation BETWEEN s.observed_at-interval '5 minutes' AND s.observed_at)
- FROM token_security_snapshots s WHERE s.id>$1 AND s.rule_version=$2 AND s.sample_eligible
- AND s.observed_at BETWEEN greatest($3::timestamptz,now()-interval '90 seconds') AND now()
- AND NOT EXISTS(SELECT 1 FROM token_security_snapshots n WHERE n.discovery=s.discovery AND n.id>s.id)
- ORDER BY s.id LIMIT 1`, last, shield.Version, started).Scan(&id, &mint, &trending)
+ FROM paper_agent_v2 a JOIN paper_engine e USING(session_id) CROSS JOIN LATERAL (
+ SELECT id,mint,discovery,observed_at FROM token_security_snapshots t
+ WHERE t.id>a.last_screen AND t.rule_version=$2 AND t.preflight_reason=''
+ AND t.observed_at BETWEEN greatest(a.started_at,now()-interval '90 seconds') AND now()
+ AND NOT EXISTS(SELECT 1 FROM token_security_snapshots n WHERE n.discovery=t.discovery AND n.id>t.id)
+ ORDER BY t.id LIMIT 1) s
+ WHERE a.session_id=$1 AND e.state='RUNNING' AND e.fault=''`, s.SessionID, shield.Version).Scan(&last, &policy, &id, &mint, &available, &trending)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err = tx.ExecContext(ctx, "UPDATE paper_agent_desk SET checked_at=clock_timestamp() WHERE checked_at IS NULL OR checked_at<now()-interval '5 seconds'")
+		_, err = s.DB.ExecContext(ctx, `UPDATE paper_agent_v2 SET checked_at=clock_timestamp() WHERE session_id=$1
+ AND (checked_at IS NULL OR checked_at<now()-interval '5 seconds')`, s.SessionID)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	d, err := s.Token(ctx, mint, id)
+	if err != nil {
+		return err
+	}
+	decision := paper.AgentDecision(policy, d.Report, d.Evidence, trending)
+	qualified := decision.Reason == "QUALIFIED"
+	issue := agentScreenIssue(d, mint, time.Now())
+	var pair roundTrip
+	if qualified && available && issue == "" {
+		pair = quotes.pair(ctx, id, d)
+	}
+	return s.paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
+		if e.State != "RUNNING" || e.Fault != "" || e.Strategy != policy {
+			return nil
+		}
+		// Concurrent replicas can read the same screen. Only one can advance
+		// this book, in the transaction which records its decision and intent.
+		res, err := tx.ExecContext(ctx, `UPDATE paper_agent_v2 SET last_screen=$2,evaluated=evaluated+1,
+  qualified=qualified+CASE WHEN $4 THEN 1 ELSE 0 END,checked_at=clock_timestamp()
+  WHERE session_id=$1 AND last_screen=$3`, e.ID, id, last, qualified)
 		if err != nil {
 			return err
 		}
-		return tx.Commit()
-	}
-	if err != nil {
-		return err
-	}
-	d, err := readToken(ctx, tx, mint, id)
-	if err != nil {
-		return err
-	}
-	type book struct {
-		id, policy string
-		decision   paper.Decision
-	}
-	var books []book
-	screenReady := d.Replay == "VERIFIED" && paper.SampleProbe(d.Report, d.Evidence) && paper.SampleReady(d.Report, d.Evidence, time.Now())
-	rows, err := tx.QueryContext(ctx, `SELECT session_id,strategy,state='RUNNING' AND NOT EXISTS(
- SELECT 1 FROM paper_positions p WHERE p.session_id=e.session_id AND p.state<>'CLOSED')
- FROM paper_engine e WHERE mode IN `+agentModes+" ORDER BY mode")
-	if err != nil {
-		return err
-	}
-	wants := false
-	for rows.Next() {
-		var b book
-		var available bool
-		if err = rows.Scan(&b.id, &b.policy, &available); err != nil {
-			rows.Close()
+		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return err
 		}
-		b.decision = paper.AgentDecision(b.policy, d.Report, d.Evidence, trending)
-		if !screenReady {
-			b.decision.Reason = "SCREEN_INELIGIBLE"
-		}
-		wants = wants || (available && b.decision.Reason == "QUALIFIED")
-		books = append(books, b)
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil {
-		return err
-	}
-	if len(books) != 5 {
-		return errors.New("incomplete paper agent cohort")
-	}
-	var buy, sell shield.Quote
-	quoteIssue := "QUOTE_NOT_REQUESTED"
-	// Reuse both legs of the verified one-USDC screen only while they meet
-	// the stricter agent limits. Recheck freshness after locking the books.
-	if wants && d.Evidence.ReverseAtMinimum {
-		b, r := d.Evidence.Quotes[0], d.Evidence.Quotes[1]
-		if _, ok := paper.SizedEntryQuotes(b, r, mint, paper.Notional, time.Now()); ok {
-			buy, sell, quoteIssue = b, r, ""
-		}
-	}
-	if wants && quoteIssue != "" {
-		quoteIssue = ""
-		buy, err = q.PaperQuote(ctx, shield.USDC, mint, "1000000")
-		if err != nil {
-			quoteIssue = "BUY_" + market.IssueCode(err)
-		} else if qty, ok := paper.Minimum(buy, shield.USDC, mint, "1000000", time.Now()); ok {
-			sell, err = q.PaperQuote(ctx, mint, shield.USDC, qty)
-			if err != nil {
-				quoteIssue = "REVERSE_" + market.IssueCode(err)
-			} else {
-				sell.Parent = buy.Order.RequestID
-			}
-		} else {
-			quoteIssue = "BUY_QUOTE_INVALID"
-		}
-	}
-	// Exit workers take their own engine lock. Lock in stable order, after network I/O.
-	for _, b := range books {
-		var k string
-		if err = tx.QueryRowContext(ctx, "SELECT session_id FROM paper_engine WHERE session_id=$1 FOR UPDATE", b.id).Scan(&k); err != nil {
-			return err
-		}
-	}
-	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(64721,2)"); err != nil {
-		return err
-	}
-	var superseded bool
-	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM token_security_snapshots WHERE discovery=$1 AND id>$2)", d.Discovery.Sequence, id).Scan(&superseded); err != nil {
-		return err
-	}
-	for i := range books {
-		b := &books[i]
-		if superseded {
-			b.decision.Reason = "SCREEN_SUPERSEDED"
-		} else if b.decision.Reason == "QUALIFIED" {
-			b.decision.Reason, err = agentAccountGate(ctx, tx, b.id, d.Discovery.Sequence, paper.SampleSignal(d.Evidence))
-			if err != nil {
-				return err
-			}
-		}
-	}
-	// Use the same observation time for all accounts, after the risk checks.
-	now := time.Now().UTC()
-	screenFresh := paper.SampleReady(d.Report, d.Evidence, now)
-	qty, ok := paper.SizedEntryQuotes(buy, sell, mint, paper.Notional, now)
-	_, costCovered := paper.MomentumEntryQuotes(buy, sell, mint, paper.Notional, now, d.Evidence.Pair.PriceChange["m5"])
-	if quoteIssue == "" && !ok {
-		quoteIssue = "STALE_OR_UNECONOMIC_QUOTE"
-	}
-	br, err := json.Marshal(buy)
-	if err != nil {
-		return err
-	}
-	sr, err := json.Marshal(sell)
-	if err != nil {
-		return err
-	}
-	for _, b := range books {
-		reason := b.decision.Reason
-		if !superseded && !screenFresh {
-			reason = "SCREEN_INELIGIBLE"
-		}
-		if reason == "" {
-			reason = quoteIssue
-			if reason == "" && (b.policy != paper.Hex || paper.EarlyPool(d.Evidence)) && !costCovered {
-				reason = "MOMENTUM_BELOW_FRESH_COST"
-			}
-		}
-		action := "WAIT"
+		action, reason := "WATCHING", decision.Reason
 		var pos int64
-		if reason == "" {
-			err = tx.QueryRowContext(ctx, `INSERT INTO paper_positions(session_id,screen_id,discovery,mint,symbol,state,quantity,entry_quote,entry_probe,entry_notional,simulation_screen)
-     VALUES($1,$2,$3,$4,$5,'BUY_PENDING',$6,$7,$8,$9,true) RETURNING id`, b.id, id, d.Discovery.Sequence, mint, d.Report.Symbol, qty, br, sr, paper.Notional).Scan(&pos)
+		if issue != "" {
+			action, reason = "REJECTED", issue
+		} else if qualified {
+			action = "REJECTED"
+			reason, err = agentAccountGate(ctx, tx, e.ID, d.Discovery.Sequence, paper.SampleSignal(d.Evidence))
 			if err != nil {
 				return err
 			}
-			action, reason = "BUY", "QUALIFIED"
+			if reason == "" && !available {
+				reason = "POSITION_OR_CAPITAL_LIMIT"
+			}
+			if reason == "" {
+				reason = pair.issue
+			}
+			if reason == "" {
+				if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(64721,2)"); err != nil {
+					return err
+				}
+				var superseded bool
+				if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM token_security_snapshots WHERE discovery=$1 AND id>$2)", d.Discovery.Sequence, id).Scan(&superseded); err != nil {
+					return err
+				}
+				now := time.Now().UTC()
+				qty, ok := paper.SizedEntryQuotes(pair.buy, pair.sell, mint, paper.Notional, now)
+				_, covered := paper.MomentumEntryQuotes(pair.buy, pair.sell, mint, paper.Notional, now, d.Evidence.Pair.PriceChange["m5"])
+				switch {
+				case superseded:
+					reason = "SCREEN_SUPERSEDED"
+				case !paper.SampleReady(d.Report, d.Evidence, now):
+					reason = "SCREEN_STALE"
+				case !ok:
+					reason = "STALE_OR_UNECONOMIC_QUOTE"
+				case (policy == paper.Blitz || paper.EarlyPool(d.Evidence)) && !covered:
+					reason = "MOMENTUM_BELOW_FRESH_COST"
+				default:
+					buy, err := json.Marshal(pair.buy)
+					if err != nil {
+						return err
+					}
+					sell, err := json.Marshal(pair.sell)
+					if err != nil {
+						return err
+					}
+					err = tx.QueryRowContext(ctx, `INSERT INTO paper_positions(session_id,screen_id,discovery,mint,symbol,state,quantity,entry_quote,entry_probe,entry_notional,simulation_screen)
+     VALUES($1,$2,$3,$4,$5,'BUY_PENDING',$6,$7,$8,$9,true) RETURNING id`, e.ID, id, d.Discovery.Sequence, mint, d.Report.Symbol, qty, buy, sell, paper.Notional).Scan(&pos)
+					if err != nil {
+						return err
+					}
+					action, reason = "BUY", "QUALIFIED"
+				}
+			}
 		}
-		components, err := json.Marshal(b.decision.Components)
+		components, err := json.Marshal(decision.Components)
 		if err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO paper_decisions(session_id,screen_id,policy,action,reason,score,components)
-   VALUES($1,$2,$3,$4,$5,$6,$7)`, b.id, id, b.policy, action, reason, b.decision.Score, components); err != nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO paper_decisions(session_id,screen_id,policy,action,reason,score,components,signal_reason)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8)`, e.ID, id, policy, action, reason, decision.Score, components, decision.Reason)
+		if err != nil {
 			return err
 		}
 		if pos != 0 {
-			if err = event(ctx, tx, engineRow{ID: b.id}, "BUY_DECISION", pos); err != nil {
-				return err
-			}
+			return event(ctx, tx, e, "BUY_DECISION", pos)
 		}
+		return nil
+	})
+}
+
+func agentScreenIssue(d SecurityDetail, mint string, now time.Time) string {
+	ev := d.Evidence
+	switch {
+	case d.Replay != "VERIFIED" || d.Report.Mint != mint:
+		return "SCREEN_UNVERIFIED"
+	case ev.Issues["dex"] != "":
+		return "DEX_" + ev.Issues["dex"]
+	case !paper.InMarketCapRange(ev.Pair.MarketCap):
+		return "OUTSIDE_MARKET_CAP"
+	case ev.Issues["quotes"] != "":
+		return "QUOTE_" + ev.Issues["quotes"]
 	}
-	if _, err = tx.ExecContext(ctx, "UPDATE paper_agent_desk SET last_screen=$1,evaluated=evaluated+1,checked_at=clock_timestamp()", id); err != nil {
-		return err
+	if code := shield.SimulationIssue(d.Report); code != "" {
+		return code
 	}
-	return tx.Commit()
+	switch {
+	case ev.Pair.Txns["m5"].Buys != nil && *ev.Pair.Txns["m5"].Buys == 0:
+		return "NO_RECENT_BUYS"
+	case !paper.SampleReady(d.Report, ev, now):
+		return "MARKET_NOT_READY"
+	case len(ev.Quotes) != 2 || ev.Quotes[1].Parent != ev.Quotes[0].Order.RequestID || paper.SampleSignal(ev) == "":
+		return "INVALID_QUOTE_PAIR"
+	case paper.EarlyPool(ev) && !paper.SampleProbe(d.Report, ev):
+		return "EARLY_POOL_GATE"
+	}
+	return ""
 }
 
 func agentAccountGate(ctx context.Context, tx *sql.Tx, id string, discovery int64, signal string) (string, error) {

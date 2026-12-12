@@ -60,19 +60,23 @@ Auto-compounding uses the shared settlement policy in `internal/capital`. A reco
 
 The token chart loads one-minute USD candles from GeckoTerminal. For PumpSwap and Orca Whirlpool pools, the API subscribes to confirmed Solana swap logs for the selected pool and pushes each observed execution price to the browser. Switching pools closes the previous subscription. Other venues show historical prices. The API uses `MOONARCH_SOLANA_RPC_URL` or the existing `HELIUS_API_KEY` for the live feed, with a public mainnet endpoint as the default. The configured RPC must support WebSocket `logsSubscribe`.
 
-[Paper Agents](http://localhost:3100/paper-agents) shows five versioned, rule-based strategies running on new Solana market data from the first startup after migration 042. The API runs all five. No model key, signer, or wallet is required. Each account starts with 8 USDC active, 20 protected and 2 for fees, and can open one 1 USDC position at a time. The original Paper and Live Market virtual accounts keep their own balances and settings.
+[Paper Agents V2](http://localhost:3100/paper-agents) runs five rule-based experiments. Migration 044 creates separate paper sessions, preserves operator pauses and retires V1 entries. V1 positions continue through their existing exits. The archive reports V1 results separately. Each V2 account starts with 8 USDC active, 20 protected and 2 for fees, and can hold one 1 USDC position. These workers only request prices and record simulated fills. No wallet, signer or model key is required.
 
-| Strategy | Entry requirements in addition to the shared screening and risk checks |
-| --- | --- |
-| AR-Blitz/1 | Five-minute buying pressure and momentum covering costs, with trade frequency above 1.5 times the hourly average. |
-| AR-Sage/1 | A negative one-hour return followed by a five-minute rebound covering costs, with more buys than sells. |
-| AR-Hype/1 | A Jupiter trending observation from the last five minutes, confirmed by short-term momentum and buying pressure. Trending measures market attention. There is no X or social sentiment feed. |
-| AR-Hex/1 | Strict Shield PASS with transaction evidence, positive one-hour net volume, at least 60% organic buy volume, at least 99% observed holder coverage and at most 25% in the top ten. |
-| AR-Ghost/1 | A positive one-hour return and all of the Blitz momentum and activity conditions plus the Hex flow and holder distribution conditions. |
+Each worker has its own persisted cursor and scores the latest fresh full screen per pool, including screens outside the old sampling set. Cheap preflight skips remain on the scanner tape. Resuming a paused worker starts at the next screen. A signal needs the minimum points and every required condition below. Scores measure signal strength on a 100-point scale and do not predict win probability.
 
-The accounts evaluate the same fresh, replay-verified sampling opportunities. A qualifying entry uses a shared pair of executable quote observations, with at most 50 bps impact per leg and a 150 bps round-trip budget including simulated fees. Each account records a decision even when its signal or risk checks decline the trade. Positions use the standard micro exit, with a +3% target, a −2% stop and a 180-second time limit. Earlier security exits can also apply. Missing sell routes remain visible as stranded positions until an executable quote returns. Positions, decisions and the shared screen cursor survive restarts. Pausing entries on one account leaves its exits running.
+| Policy | Minimum | Required | Points for each observed condition |
+| --- | ---: | --- | --- |
+| AR-Blitz/2 | 65 | Five-minute gain above costs | Momentum after costs 40, volume spike 25, accelerating trades 20, buyer pressure 15 |
+| AR-Sage/2 | 70 | Negative hourly return and positive five-minute rebound | Pullback 35, rebound 25, buyer pressure 20, rebound above costs 10, organic buying 10 |
+| AR-Hype/2 | 65 | Jupiter trending observation within five minutes | Trending 40, buyer pressure 25, momentum after costs 20, accelerating trades 15 |
+| AR-Hex/2 | 80 | Strict Shield PASS with trace and distributed holders | On-chain check 30, distribution 30, positive net flow 20, organic buying 15, buyer pressure 5 |
+| AR-Ghost/2 | 65 | Buyer pressure, five-minute return between −1% and +2%, and either rising buyer share or positive net flow | Rising buyer share 30, buyer pressure 25, quiet price 20, positive net flow 15, organic buying 10 |
 
-The board ranks settled net P&L after fees. Read it alongside total equity, open exposure, the closed-trade count and peak-to-trough drawdown on settled P&L. Equity with an unpriced open position is unavailable. Each account also groups closed trades by the sign of the token’s one-hour price change at entry. All outcomes are simulated. Historical screens from before the experiment are excluded.
+Buyer pressure requires at least two buys and more buys than sells over five minutes. Volume and trade rate spikes exceed 1.5 times the hourly average rate. Ghost compares the share of buys with the preceding 55 minutes and awards points for an increase of at least ten percentage points. Organic buying requires at least 60% organic buy volume over one hour. Distribution requires at least 99% holder coverage with at most 25% in the top ten.
+
+All signals still require replay-verified evidence, the paper security screen, market freshness, capital checks and fresh two-sided quotes with at most 50 bps impact per leg and 150 bps round-trip cost including fees. Blitz and pools younger than 30 minutes also require momentum above fresh costs. The other strategies can test smaller moves in mature pools. Identical quote requests for a screen can be shared. Each account independently rechecks its order before committing. BUY decisions are intents. Only reconciled ledger entries generate BUY and SELL fills. Standard exits use +3%, −2% or 180 seconds. Earlier security exits can apply. Unavailable sell routes leave positions stranded until a fresh quote returns.
+
+Compare signals before risk checks, closed trades, realized net after fees, return on the initial 30 USDC, win rate and maximum settled drawdown. Equity includes open exposure only while priced. Expand a recent score for its components. A high score can still be rejected by a required condition or an execution check. Pausing entries leaves exits active.
 
 ## Operations
 

@@ -451,7 +451,7 @@ func TestMomentumWorkerSharesPoolClaimAndPreservesRotation(t *testing.T) {
 	if worked, err := s.screenNext(ctx, read, momentumScan); err != nil || worked {
 		t.Fatalf("no active slot: worked=%v error=%v", worked, err)
 	}
-	_, err = s.DB.ExecContext(ctx, "UPDATE paper_engine SET state='RUNNING' WHERE mode='PAPER_BLITZ'")
+	_, err = s.DB.ExecContext(ctx, "UPDATE paper_engine SET state='RUNNING' WHERE mode='PAPER_V2_BLITZ'")
 	check(err)
 	started := make(chan string, 1)
 	release := make(chan struct{})

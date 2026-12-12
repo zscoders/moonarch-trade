@@ -7,13 +7,16 @@ export type AgentScan = Token & {
   id: string;
   at: string;
   dex: string;
-  eligible: boolean;
+  full: boolean;
   reason: string;
   trades5m: number;
 };
 export type AgentEvent = Token & {
   id: string;
   policy: string;
+  score?: number;
+  screen?: string;
+  signalReason?: string;
   kind: "decision" | "fill" | "scan";
   action: string;
   reason: string;

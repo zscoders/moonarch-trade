@@ -42,16 +42,19 @@ func (c AgentCursor) String() string {
 }
 
 type AgentEvent struct {
-	ID     string    `json:"id"`
-	Policy string    `json:"policy"`
-	Kind   string    `json:"kind"`
-	Action string    `json:"action"`
-	Mint   string    `json:"mint"`
-	Pool   string    `json:"pool"`
-	Symbol string    `json:"symbol"`
-	Reason string    `json:"reason"`
-	At     time.Time `json:"at"`
-	Net    *int64    `json:"net"`
+	Score        *int      `json:"score,omitempty"`
+	SignalReason string    `json:"signalReason,omitempty"`
+	Screen       string    `json:"screen"`
+	ID           string    `json:"id"`
+	Policy       string    `json:"policy"`
+	Kind         string    `json:"kind"`
+	Action       string    `json:"action"`
+	Mint         string    `json:"mint"`
+	Pool         string    `json:"pool"`
+	Symbol       string    `json:"symbol"`
+	Reason       string    `json:"reason"`
+	At           time.Time `json:"at"`
+	Net          *int64    `json:"net"`
 }
 
 const agentPageSize = 16
@@ -66,17 +69,17 @@ func (s Store) AgentEvents(ctx context.Context, cursor AgentCursor, initial bool
 	rows, err := s.DB.QueryContext(ctx, `WITH books AS (
  SELECT session_id,strategy,(row_number() OVER(ORDER BY mode))::int slot
  FROM paper_engine WHERE mode IN `+agentModes+`)
- SELECT b.slot,b.strategy,x.seq,x.kind,x.action,x.at,x.mint,x.pool,x.symbol,x.reason,x.net
+ SELECT b.slot,b.strategy,x.seq,x.kind,x.action,x.at,x.mint,x.pool,x.symbol,x.reason,x.net,x.score,x.signal,x.screen
  FROM books b CROSS JOIN LATERAL (
  (SELECT d.screen_id seq,'decision' kind,d.action,d.observed_at at,s.mint,s.report->>'pool' pool,
- s.report->>'symbol' symbol,d.reason,NULL::bigint net
+ s.report->>'symbol' symbol,d.reason,NULL::bigint net,d.score,coalesce(d.signal_reason,'') signal,d.screen_id::text screen
  FROM paper_decisions d JOIN token_security_snapshots s ON s.id=d.screen_id
  WHERE d.session_id=b.session_id AND d.screen_id>($1::bigint[])[2*b.slot-1]
  ORDER BY d.screen_id `+order+` LIMIT $2)
  UNION ALL
  (SELECT e.sequence,'fill',l.side,l.posted_at,p.mint,s.report->>'pool',p.symbol,
  CASE WHEN l.side='SELL' THEN p.exit_reason ELSE '' END,
- CASE WHEN l.side='SELL' THEN l.realized END
+ CASE WHEN l.side='SELL' THEN l.realized END,NULL::int,'',p.screen_id::text
  FROM paper_events e JOIN paper_positions p ON p.id=e.position_id AND p.session_id=e.session_id
  JOIN paper_ledger l ON l.position_id=p.id AND l.side=CASE WHEN e.kind='BUY_RECONCILED' THEN 'BUY' ELSE 'SELL' END
  JOIN token_security_snapshots s ON s.id=p.screen_id
@@ -94,7 +97,7 @@ func (s Store) AgentEvents(ctx context.Context, cursor AgentCursor, initial bool
 		var seq int64
 		var evt AgentEvent
 		var pool, symbol sql.NullString
-		if err := rows.Scan(&slot, &evt.Policy, &seq, &evt.Kind, &evt.Action, &evt.At, &evt.Mint, &pool, &symbol, &evt.Reason, &evt.Net); err != nil {
+		if err := rows.Scan(&slot, &evt.Policy, &seq, &evt.Kind, &evt.Action, &evt.At, &evt.Mint, &pool, &symbol, &evt.Reason, &evt.Net, &evt.Score, &evt.SignalReason, &evt.Screen); err != nil {
 			return nil, cursor, false, err
 		}
 		index := (slot - 1) * 2

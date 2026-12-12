@@ -3,7 +3,7 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import { useLiveClock } from "../ui/use-live-clock";
 import { Badge, Card } from "../ui/components";
-import { human, name, usd, type Board } from "./model";
+import { human, name, usd, rationale, type Board } from "./model";
 import { TokenChart } from "./token-chart";
 import {
   mergeEvents,
@@ -14,11 +14,11 @@ import {
 } from "./use-agent-stream";
 
 const profiles = [
-  { policy: "AR-Blitz/1", role: "Momentum", color: "#f4bc60", icon: "↗" },
-  { policy: "AR-Sage/1", role: "Pullback", color: "#88baff", icon: "↳" },
-  { policy: "AR-Hype/1", role: "Trending", color: "#da9afb", icon: "✳" },
-  { policy: "AR-Hex/1", role: "On-chain", color: "#56d8b4", icon: "⬡" },
-  { policy: "AR-Ghost/1", role: "Confirmation", color: "#a7abe9", icon: "◎" },
+  { policy: "AR-Blitz/2", role: "Momentum", color: "#f4bc60", icon: "↗" },
+  { policy: "AR-Sage/2", role: "Pullback", color: "#88baff", icon: "↳" },
+  { policy: "AR-Hype/2", role: "Trending", color: "#da9afb", icon: "✳" },
+  { policy: "AR-Hex/2", role: "On-chain", color: "#56d8b4", icon: "⬡" },
+  { policy: "AR-Ghost/2", role: "Accumulation", color: "#a7abe9", icon: "◎" },
 ];
 const jakartaTime = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Asia/Jakarta",
@@ -35,7 +35,7 @@ const eventLabel = (evt: AgentEvent) =>
     ? "Scan · " + evt.action
     : evt.kind === "fill"
       ? "Paper " + evt.action.toLowerCase()
-      : evt.action + " decision";
+      : evt.action === "BUY" ? "Buy intent" : evt.action;
 
 type Props = {
   board: Board | null;
@@ -64,13 +64,13 @@ function ScannerStatus({
   return (
     <div className="pa-scanner">
       <span>
-        <b>Scanner</b> {latest && tokenName(latest) + " · "}
+        <b>V2 · Paper only</b> Scanner {latest && tokenName(latest) + " · "}
         {elapsed(now, at)}
       </span>
       {board && (
         <span>
           15m · {board.tokens15m} tokens · {board.screens15m} scans ·{" "}
-          {board.eligible15m} eligible
+          {board.full15m} full screens
         </span>
       )}
       <span>
@@ -123,10 +123,11 @@ export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
     kind: "scan",
     id: "scan." + scan.id,
     policy: "Scanner",
-    action: scan.eligible ? "Eligible" : "Skipped",
+    action: scan.full ? "Full" : "Skipped",
+    reason: scan.full ? "" : scan.reason,
     net: null,
   }));
-  const now = useLiveClock((t) => Math.floor(t / 10000) * 10000);
+  const now = useLiveClock((t) => t);
   const decisions = (board?.agents ?? [])
     .flatMap((book) => book.decisions)
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
@@ -171,7 +172,26 @@ export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
           {profiles.map((profile) => {
             const book = board?.agents.find((b) => b.policy === profile.policy);
             const last = events.find((e) => e.policy === profile.policy);
-            const asset = last ?? book?.decisions[0];
+            const current = book?.positions.find((p) => p.state !== "CLOSED");
+            const recent = book?.decisions[0];
+            const lastDecision = events.find((e) => e.policy === profile.policy && e.kind === "decision");
+            const decision = lastDecision && (!recent || Date.parse(lastDecision.at) >= Date.parse(recent.at)) ? lastDecision : recent;
+            const latestScan = scans.find((s) => s.full);
+            const pending = latestScan && board && book?.state === "RUNNING" && book.healthy && !book.fault &&
+              Date.parse(latestScan.at) >= Date.parse(board.startedAt) &&
+              now - Date.parse(latestScan.at) < 10000 &&
+              BigInt(latestScan.id) > BigInt(decision?.screen ?? "0");
+            const fill = last?.kind === "fill" && (!decision || Date.parse(last.at) >= Date.parse(decision.at)) ? last : undefined;
+            const holding = current && !(fill?.action === "SELL" && fill.screen === current.screen);
+            const asset = holding ? current : pending ? latestScan : fill ?? decision;
+            const status = holding ? (current.state === "OPEN" ? "HOLD" : current.state.replaceAll("_"," "))
+              : pending ? "ANALYZING" : fill?.action ?? (decision?.action === "BUY" ? "BUY PENDING" : decision?.action);
+            const scored = holding || pending || fill ? undefined : decision;
+            const detail = holding
+              ? current.reason ? human(current.reason) : "Monitoring paper position"
+              : pending ? "Scoring market data" : fill ? human(fill.reason) || "Paper fill confirmed"
+              : scored ? rationale(scored) : "Waiting for market data";
+            const score = scored?.score;
             return (
               <button
                 type="button"
@@ -201,18 +221,16 @@ export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
                   </b>
                 </span>
                 <span className="pa-agent-last" key={last?.id ?? "idle"}>
-                  {last
-                    ? eventLabel(last) + " · " + tokenName(last)
-                    : asset
-                      ? asset.action + " · " + tokenName(asset)
-                      : "Awaiting eligible pool"}
+                  {asset ? status + " · " + tokenName(asset) : "Awaiting first screen"}
                 </span>
-                {book?.healthy && book.state === "RUNNING" && scans[0] && (
-                  <span className="pa-agent-scan" key={scans[0].id}>
-                    {scans[0].eligible ? "Eligible" : "Skipped"} ·{" "}
-                    {tokenName(scans[0])}
-                  </span>
-                )}
+                <span className="pa-agent-scan" title={detail} key={decision?.screen}>
+                  {score != null && <b>{score}/100 · </b>}
+                  {detail}
+                </span>
+                <span className="pa-score-track" aria-hidden="true">
+                  <span style={{ width: (score ?? 0) + "%" }} />
+                  <i style={{ left: (book?.threshold ?? 100) + "%" }} />
+                </span>
               </button>
             );
           })}
@@ -306,7 +324,8 @@ export function AgentTerminal({ board, stream, selected, onSelect }: Props) {
                 {(evt.reason || evt.net !== null) && (
                   <small>
                     {[
-                      human(evt.reason),
+                      evt.score != null ? evt.score + "/100" : "",
+                      rationale(evt),
                       evt.net !== null ? usd(evt.net) + " USDC net" : "",
                     ]
                       .filter(Boolean)

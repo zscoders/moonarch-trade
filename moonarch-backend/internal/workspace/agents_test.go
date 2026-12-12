@@ -82,10 +82,19 @@ func TestAgentDeskComparison(t *testing.T) {
 	check(err)
 	next()
 	q := new(countAgentQuotes)
+	quotes := &agentQuotes{q: q}
+	tick := func() error {
+		for _, sim := range sims {
+			if err := sim.agentEntry(ctx, quotes); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	var parallel sync.WaitGroup
 	for range 2 {
 		parallel.Go(func() {
-			if err := s.agentEntry(ctx, q); err != nil {
+			if err := tick(); err != nil {
 				t.Error(err)
 			}
 		})
@@ -95,7 +104,7 @@ func TestAgentDeskComparison(t *testing.T) {
 		return
 	}
 	b := desk()
-	if b.LatestScreenAt == nil || b.Evaluated != 1 || q.calls.Load() != 0 {
+	if b.LatestScreenAt == nil || b.Evaluated != 5 || q.calls.Load() != 0 {
 		t.Fatalf("screens %d, quotes %d", b.Evaluated, q.calls.Load())
 	}
 	for _, v := range b.Agents {
@@ -115,6 +124,12 @@ func TestAgentDeskComparison(t *testing.T) {
 		t.Fatalf("initial agent events %v", initialEvents)
 	}
 	for _, entry := range initialEvents {
+		if entry.Score == nil || entry.SignalReason == "" || entry.Screen != fmt.Sprint(id) {
+			t.Fatal("missing scoring data", entry)
+		}
+		if entry.Policy == paper.Sage && (entry.Action != "WATCHING" || entry.Reason != "hourPullback") {
+			t.Fatal(entry)
+		}
 		if entry.Kind != "decision" || entry.Pool != d.Report.Pool || entry.Net != nil {
 			t.Fatal(entry)
 		}
@@ -134,8 +149,8 @@ func TestAgentDeskComparison(t *testing.T) {
 	s = Store{open()}
 	sims, err = s.AgentSimulators(ctx)
 	check(err)
-	check(s.agentEntry(ctx, q))
-	if q.calls.Load() != 0 || desk().Evaluated != 1 {
+	check(tick())
+	if q.calls.Load() != 0 || desk().Evaluated != 5 {
 		t.Fatal("replayed entry")
 	}
 	for _, sim := range sims {
@@ -211,17 +226,24 @@ func TestAgentDeskComparison(t *testing.T) {
 		}
 	}
 	ev.Pair.PriceChange["h1"] = -2
+	ev.Pair.PriceChange["m5"] = 0.16
 	// A 70 bps probe is eligible for sampling but above the 50 bps entry
 	// limit. The agents must ask for a new pair before accepting a trade.
 	impact := 0.7
 	ev.Quotes[0].Order.PriceImpact = &impact
 	next()
-	check(s.agentEntry(ctx, q))
+	check(tick())
 	if q.calls.Load() != 2 {
 		t.Fatalf("expected one fresh round trip, got %d requests", q.calls.Load())
 	}
 	for _, v := range desk().Agents {
-		if (v.Policy == paper.Sage && v.Open != 1) || (v.Policy == paper.Blitz && (v.Open != 0 || v.State != "PAUSED")) || (v.Policy == paper.Ghost && v.Open != 0) {
+		if v.Policy == paper.Blitz && (v.Evaluated != 1 || v.Open != 0 || v.State != "PAUSED") {
+			t.Fatal("paused worker progressed", v)
+		}
+		if v.Policy != paper.Blitz && v.Evaluated != 2 {
+			t.Fatal("active worker stalled", v)
+		}
+		if (v.Policy == paper.Sage || v.Policy == paper.Hype || v.Policy == paper.Ghost) && v.Open != 1 {
 			t.Fatal(v)
 		}
 	}
@@ -252,5 +274,97 @@ func TestAgentScansIncludeSkippedPoolsAndResume(t *testing.T) {
 	cursor, err := ParseAgentCursor("1.2.3.4.5.6.7.8.9.10")
 	if err != nil || cursor[9] != 10 || cursor[10] != 0 {
 		t.Fatal("legacy cursor", cursor, err)
+	}
+}
+
+func TestAgentV2UpgradeAndIndependentCursors(t *testing.T) {
+	ctx, open := testSchema(t)
+	s := Store{open()}
+	defer s.DB.Close()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	provider, err := migrationProvider(s.DB)
+	check(err)
+	_, err = provider.DownTo(ctx, 43)
+	check(err)
+	id := SeedPaperCandidate(t, s, ctx)
+	_, err = s.DB.ExecContext(ctx, "UPDATE paper_engine SET state='RUNNING' WHERE mode IN "+archivedAgentModes+" AND mode<>'PAPER_HEX'")
+	check(err)
+	var old string
+	check(s.DB.QueryRowContext(ctx, "SELECT session_id FROM paper_engine WHERE mode='PAPER_SAGE'").Scan(&old))
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO paper_decisions(session_id,screen_id,policy,action,reason,score,components)
+ VALUES($1,$2,'AR-Sage/1','BUY','QUALIFIED',100,'{}')`, old, id)
+	check(err)
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO paper_positions(session_id,screen_id,discovery,mint,symbol,state,quantity,entry_quote,entry_probe,simulation_screen)
+ SELECT $1,id,discovery,mint,report->>'symbol','BUY_PENDING',(evidence#>>'{quotes,0,order,OtherAmountThreshold}')::numeric,evidence#>'{quotes,0}',evidence#>'{quotes,1}',true FROM token_security_snapshots WHERE id=$2`, old, id)
+	check(err)
+	check(Migrate(ctx, s.DB))
+	retired, err := s.RetiredAgentExits(ctx)
+	check(err)
+	if len(retired) != 1 || retired[0].SessionID != old {
+		t.Fatal("missing V1 exit")
+	}
+	check(retired[0].AuditPaper(ctx, true))
+	check(retired[0].exitTick(ctx, CycleQuote{}))
+	err = s.Command(ctx, PaperCommand{Session: old, Key: uuid.NewString(), Expected: 2, Action: "resume"})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatal("retired policy resumed", err)
+	}
+	agents, err := s.AgentSimulators(ctx)
+	check(err)
+	quotes := &agentQuotes{q: new(countAgentQuotes)}
+	for _, agent := range agents {
+		check(agent.agentEntry(ctx, quotes))
+	}
+	board, err := s.AgentBoard(ctx)
+	check(err)
+	if board.Evaluated != 0 || len(board.Agents) != 5 {
+		t.Fatal("V1 evaluations leaked")
+	}
+	for _, a := range board.Agents {
+		if a.ID == old || a.Open != 0 || a.Closed != 0 || a.Net != 0 || (a.State == "PAUSED") != (a.Policy == paper.Hex) {
+			t.Fatal(a)
+		}
+	}
+	var archive []struct {
+		Policy          string
+		Evaluated, Open int
+	}
+	check(json.Unmarshal(board.Archive, &archive))
+	if len(archive) != 5 {
+		t.Fatal("missing V1 archive")
+	}
+	for _, a := range archive {
+		if a.Policy == "AR-Sage/1" && (a.Evaluated != 1 || a.Open != 1) {
+			t.Fatal(a)
+		}
+	}
+	// A fresh full screen that fails replay must still be scored independently.
+	// It cannot request a quote or buy even if the strategy score is high.
+	_, err = s.DB.ExecContext(ctx, `INSERT INTO token_security_snapshots(discovery,previous_id,mint,rule_version,observed_at,evidence,report,sample_eligible)
+ SELECT discovery,id,mint,rule_version,now(),evidence,report || '{"symbol":"changed"}',false FROM token_security_snapshots WHERE id=$1`, id)
+	check(err)
+	check(agents[0].agentEntry(ctx, quotes))
+	board, err = s.AgentBoard(ctx)
+	check(err)
+	if board.Evaluated != 1 {
+		t.Fatalf("expected one independent evaluation, got %d", board.Evaluated)
+	}
+	for _, agent := range agents {
+		check(agent.agentEntry(ctx, quotes))
+	}
+	events, _, _, err := s.AgentEvents(ctx, AgentCursor{}, true)
+	check(err)
+	if len(events) != 4 || quotes.q.(*countAgentQuotes).calls.Load() != 0 {
+		t.Fatal("paused policy or unsafe quote", events)
+	}
+	for _, e := range events {
+		if e.Kind != "decision" || e.Action != "REJECTED" || e.Reason != "SCREEN_UNVERIFIED" || e.Score == nil || e.SignalReason == "" || e.Policy == paper.Hex {
+			t.Fatal(e)
+		}
 	}
 }

@@ -37,6 +37,7 @@ type Token struct {
 	Symbol  string `json:"symbol,omitempty"`
 }
 type Pair struct {
+	Volume        map[string]float64                      `json:"volume,omitempty"`
 	MarketCap     *float64                                `json:"marketCap,omitempty"`
 	PairCreatedAt int64                                   `json:"pairCreatedAt,omitempty"`
 	PriceChange   map[string]float64                      `json:"priceChange,omitempty"`

@@ -3,8 +3,14 @@ package shield
 // SimulationScreen allows two-sided virtual fills to measure outcomes on
 // incomplete flow and ownership evidence. It never changes the security verdict.
 func SimulationScreen(r Report) bool {
+	return SimulationIssue(r) == ""
+}
+
+// SimulationIssue reports the first blocking check under the same rules used
+// for paper entry and exit. An empty string means the screen passed.
+func SimulationIssue(r Report) string {
 	if !SupportsVersion(r.RuleVersion) || len(r.Gates) == 0 {
-		return false
+		return "SCREEN_UNVERIFIED"
 	}
 	mint, pool, depth := false, false, false
 	for _, g := range r.Gates {
@@ -24,19 +30,34 @@ func SimulationScreen(r Report) bool {
 			"WHIRLPOOL_LOCK_UNPROVEN", "WHIRLPOOL_ACTIVITY_UNVERIFIED", "EFFECTIVE_DEPTH_UNVERIFIED",
 			"VOLUME_UNKNOWN", "ORGANIC_UNKNOWN":
 			if g.Status != "UNKNOWN" {
-				return false
+				return g.Code
 			}
 		case "LOW_ORGANIC_BUYS", "PRICE_IMPACT":
 			if g.Status != "RISK" {
-				return false
+				return g.Code
 			}
 		default:
-			return false
+			if g.Code == "" {
+				return "SECURITY_GATE"
+			}
+			return g.Code
 		}
 	}
 	impact, hasImpact := r.Features["maxImpactBps"]
 	cost, hasCost := r.Features["roundTripCostBps"]
-	return mint && pool && depth && hasImpact && impact >= 0 && impact <= SimulationImpactBps && hasCost && cost <= 150
+	switch {
+	case !mint:
+		return "MINT_UNVERIFIED"
+	case !pool:
+		return "POOL_UNVERIFIED"
+	case !depth:
+		return "DEPTH_UNVERIFIED"
+	case !hasImpact || !(impact >= 0 && impact <= SimulationImpactBps):
+		return "PRICE_IMPACT"
+	case !hasCost || !(cost <= 150):
+		return "ROUND_TRIP_COST"
+	}
+	return ""
 }
 
 const SimulationImpactBps = 100

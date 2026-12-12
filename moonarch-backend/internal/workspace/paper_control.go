@@ -22,6 +22,10 @@ type PaperCommand struct {
 
 func (s Store) Command(ctx context.Context, c PaperCommand) error {
 	return (Simulator{s, c.Session}).paperWrite(ctx, func(tx *sql.Tx, e engineRow) error {
+		switch e.Strategy {
+		case "AR-Blitz/1", "AR-Sage/1", "AR-Hype/1", "AR-Hex/1", "AR-Ghost/1":
+			return ErrConflict
+		}
 		if paper.IsAgent(e.Strategy) && c.Action != "pause" && c.Action != "resume" {
 			return ErrConflict
 		}
@@ -72,6 +76,12 @@ func (s Store) Command(ctx context.Context, c PaperCommand) error {
 					return err
 				} else if reason != "" {
 					return ErrConflict
+				}
+				if paper.IsAgent(e.Strategy) && e.State != "RUNNING" {
+					if _, err = tx.ExecContext(ctx, `UPDATE paper_agent_v2 SET last_screen=greatest(last_screen,
+        (SELECT coalesce(max(id),0) FROM token_security_snapshots)) WHERE session_id=$1`, e.ID); err != nil {
+						return err
+					}
 				}
 				next = "RUNNING"
 			case "pause":

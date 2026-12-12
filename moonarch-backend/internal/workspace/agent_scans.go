@@ -13,6 +13,7 @@ import (
 // One shared screen precedes the five policy decisions. Include rejected pools
 // without manufacturing five WAIT decisions or sending holder evidence to the UI.
 type AgentScan struct {
+	Full     bool      `json:"full"`
 	ID       string    `json:"id"`
 	At       time.Time `json:"at"`
 	Mint     string    `json:"mint"`
@@ -74,7 +75,7 @@ func agentScans(ctx context.Context, db interface {
 		if err := json.Unmarshal(report, &r); err != nil {
 			return nil, after, false, err
 		}
-		scan := AgentScan{ID: strconv.FormatInt(id, 10), At: at, Mint: r.Mint, Pool: r.Pool, Symbol: r.Symbol, DEX: r.DEX, Eligible: r.SampleEligible}
+		scan := AgentScan{Full: r.PreflightReason == "", ID: strconv.FormatInt(id, 10), At: at, Mint: r.Mint, Pool: r.Pool, Symbol: r.Symbol, DEX: r.DEX, Eligible: r.SampleEligible}
 		if r.readMarket(pair, pairAt, dexIssue) == nil && r.Buys5m != nil && r.Sells5m != nil && *r.Buys5m >= 0 && *r.Sells5m >= 0 {
 			scan.Trades5m = *r.Buys5m + *r.Sells5m
 		}

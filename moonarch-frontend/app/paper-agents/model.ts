@@ -1,25 +1,27 @@
 import type { Token, AgentScan, AgentEvent } from "./use-agent-stream";
 
 export const descriptions: Record<string, string> = {
-  "AR-Blitz/1":
-    "Buys short-term momentum when trading accelerates and buyers outnumber sellers.",
-  "AR-Sage/1":
-    "Looks for a five-minute rebound with buying pressure during a one-hour decline.",
-  "AR-Hype/1":
-    "Tracks fresh Jupiter trending listings confirmed by buying pressure and price momentum. Trending is a proxy for attention.",
-  "AR-Hex/1":
-    "Requires a strict on-chain screen, broad holder coverage, limited concentration and organic net buying.",
-  "AR-Ghost/1":
-    "Waits for price momentum, accelerating activity, organic buying and holder distribution to agree.",
+  "AR-Blitz/2":
+    "Requires five-minute momentum above round-trip costs. Volume spikes, a rising trade rate and buyer pressure add points.",
+  "AR-Sage/2":
+    "Requires an hourly pullback and a five-minute rebound. Buyer pressure, organic buys and recovery above costs add points.",
+  "AR-Hype/2":
+    "Requires a Jupiter trending observation within five minutes. Buyer pressure, momentum and trade acceleration add points.",
+  "AR-Hex/2":
+    "Requires a strict on-chain pass with a trace and distributed holders. Net inflow, organic buys and buyer pressure add points.",
+  "AR-Ghost/2":
+    "Looks for accumulation before a breakout. Requires buyer pressure, a five-minute move from −1% to +2% and either positive net flow or a rising buyer share.",
 };
 type Decision = Token & {
   screen: string;
   at: string;
   action: string;
   reason: string;
+  score: number;
+  signalReason: string;
   components: Record<string, number>;
 };
-type Position = {
+type Position = Token & {
   screen: string;
   symbol: string;
   mint: string;
@@ -29,6 +31,10 @@ type Position = {
   net: number | null;
 };
 export type Book = {
+  evaluated: number;
+  qualified: number;
+  threshold: number;
+  checkedAt: string | null;
   policy: string;
   sessionId: string;
   version: string;
@@ -54,7 +60,8 @@ export type Board = {
   events?: AgentEvent[];
   screens15m: number;
   tokens15m: number;
-  eligible15m: number;
+  full15m: number;
+  archive: Pick<Book, "policy" | "realized" | "open" | "closed" | "wins" | "evaluated">[];
   latestToken: Token | null;
   startedAt: string;
   checkedAt: string | null;
@@ -81,3 +88,10 @@ export const human = (s: string) =>
     .replaceAll("_", " ")
     .toLowerCase();
 export const name = (p: string) => p.split("/")[0];
+
+export function rationale(d: { reason: string; signalReason?: string }) {
+  const signal = d.signalReason;
+  return signal && signal !== d.reason
+    ? human(signal) + " · Blocked by " + human(d.reason)
+    : human(d.reason);
+}
